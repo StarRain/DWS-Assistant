@@ -8,6 +8,12 @@ public struct IMEvent: Equatable {
     public var senderID: String
     public var content: String
     public var imageMessageIDs: [String] = []
+    public var historyMessage: String {
+        if !imageMessageIDs.isEmpty, !Self.mayContainImage(content) {
+            return [content, "[图片]"].filter { !$0.isEmpty }.joined(separator: "\n")
+        }
+        return content
+    }
     public var time: Date?
     public init(line: String) throws {
         guard let obj = try JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any] else { throw AssistantError.invalid("事件不是 JSON 对象") }

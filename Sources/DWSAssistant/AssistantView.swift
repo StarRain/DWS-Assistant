@@ -248,9 +248,7 @@ struct AssistantView: AssistantLocalizedView {
             HStack(spacing: 10) {
                 statusPill(status, color: model.replyStates[c.id] != nil ? accent : status == "监听中" ? .green : .gray)
                     .lineLimit(2).frame(width: locale.identifier.hasPrefix("zh") ? 98 : 100, alignment: .leading)
-                if c.agent.engine == .codex {
-                    Button(l("会话历史")) { history = c }.buttonStyle(.bordered)
-                }
+                Button(l("会话历史")) { history = c }.buttonStyle(.bordered)
                 Button(l("配置")) { editing = c }.buttonStyle(.bordered)
                     .disabled(model.conversationBusy.contains(c.id))
                 Button(l("删除"), role: .destructive) { removing = c }.buttonStyle(.bordered).tint(.red)

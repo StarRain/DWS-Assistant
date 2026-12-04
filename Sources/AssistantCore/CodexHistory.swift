@@ -2,19 +2,8 @@ import Foundation
 
 /// Reads the assistant's persisted history without starting Codex or taking a writer lock.
 public enum CodexHistory {
-    public struct Entry: Identifiable, Sendable {
-        public enum Kind: String, Sendable { case user, assistant, execution }
-        public let id: String
-        public let kind: Kind
-        public let timestamp: String
-        public let text: String
-        public let detail: String
-    }
-
-    public struct Snapshot: Sendable {
-        public let entries: [Entry]
-        public let hasEarlier: Bool
-    }
+    public typealias Entry = ConversationHistory.Entry
+    public typealias Snapshot = ConversationHistory.Snapshot
 
     public static func home(stateDirectory: URL) -> URL {
         let data = stateDirectory.lastPathComponent == "agent-sessions" ? stateDirectory.deletingLastPathComponent() : stateDirectory
@@ -129,14 +118,7 @@ public enum CodexHistory {
             let images = (payload["attached_images"] as? [String] ?? []).map { _ in "[图片]" }
             return ([message] + images).filter { !$0.isEmpty }.joined(separator: "\n")
         }
-        if cardPrompt, let confirmed = payload["confirmed"] as? String, let card = payload["card"] as? String {
-            let answers = (payload["answers"] as? [[String: Any]] ?? []).compactMap { answer -> String? in
-                guard let question = answer["question"] as? String else { return nil }
-                let response = answer["text"] as? String ?? (answer["selected"] as? [String] ?? []).joined(separator: ", ")
-                return question + ": " + response
-            }
-            return ([confirmed, card] + answers).filter { !$0.isEmpty }.joined(separator: "\n\n")
-        }
+        if cardPrompt, let submission = ConversationHistory.cardSubmission(payload) { return submission }
         return content(value)
     }
 

@@ -667,7 +667,7 @@ final class AssistantModel: ObservableObject {
             guard EventRouting.shouldReply(event, profile: profile, conversation: c, currentSenderID: identity.senderID) else { continue }
             guard replyQueues[c.id, default: []].count < 3 else { log("「\(c.title)」回复队列已满，本条未安排回复", level: "提示"); continue }
             do {
-                guard try ledger?.reserve(key, route: c.id.uuidString) == true else { continue }
+                guard try ledger?.reserve(key, conversation: c, message: event.historyMessage) == true else { continue }
                 replyQueues[c.id, default: []].append(PendingReply(event: event, receivedAt: Date()))
                 if replyTasks[c.id] == nil { processNext(c.id) }
             } catch { report(error); stopPersonal() }
@@ -837,7 +837,7 @@ final class AssistantModel: ObservableObject {
                         }
                     } catch { /* Retain uncertainty; do not retry. */ }
                 }
-                do { try self.ledger?.mark(job.key, state) }
+                do { try self.ledger?.mark(job.key, state, failure: error.localizedDescription) }
                 catch { self.storageFailure = "卡片交互记录保存失败"; self.stopPersonal() }
                 self.log((error as? ReplyTimeout)?.logMessage(conversation: c.title) ?? "「\(c.title)」卡片处理已停止：\(Redaction.clean(error.localizedDescription))", level: "提示")
             }
@@ -974,7 +974,7 @@ final class AssistantModel: ObservableObject {
                     updateInFlight = false
                 } else {
                     let send = try Commands.send(c, text: answer, key: key, config: self.config)
-                    try self.ledger?.mark(key, .sending)
+                    try self.ledger?.mark(key, .sending, textReply: answer)
                     try self.ledger?.prepareReplyEcho(answer, conversation: c, key: key)
                     attemptedSend = true; self.replyStates[id] = "发送中"
                     let receipt = try await ReplyExecution.command(send, timeout: ReplyTimeout.messageDelivery)
@@ -1019,7 +1019,7 @@ final class AssistantModel: ObservableObject {
                         }
                     } catch { /* Preserve uncertainty instead of retrying. */ }
                 }
-                do { try self.ledger?.mark(key, state) }
+                do { try self.ledger?.mark(key, state, failure: error.localizedDescription) }
                 catch { self.storageFailure = "投递记录保存失败"; self.stopPersonal() }
                 self.log((error as? ReplyTimeout)?.logMessage(conversation: c.title) ?? "「\(c.title)」\(state == .unknown ? "投递未确认" : "回复已停止")：\(error.localizedDescription)", level: "提示")
             }

@@ -6,7 +6,7 @@ struct ConversationHistoryView: AssistantLocalizedView {
     @Environment(\.dismiss) private var dismiss
     let conversation: Conversation
     let dataDirectory: URL
-    @State private var snapshot: CodexHistory.Snapshot?
+    @State private var snapshot: ConversationHistory.Snapshot?
     @State private var loading = false
     @State private var failure: String?
     @State private var limit = 200
@@ -30,7 +30,7 @@ struct ConversationHistoryView: AssistantLocalizedView {
             } else if loading && snapshot == nil {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if snapshot?.entries.isEmpty != false {
-                ContentUnavailableView(l("暂无会话历史"), systemImage: "bubble.left.and.bubble.right", description: Text(l("该会话完成首次 Codex 回复后，消息和执行记录会显示在这里。")))
+                ContentUnavailableView(l("暂无会话历史"), systemImage: "bubble.left.and.bubble.right", description: Text(l("助手开始处理此会话的消息后，记录会显示在这里。")))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let snapshot {
                 ScrollView {
@@ -47,7 +47,7 @@ struct ConversationHistoryView: AssistantLocalizedView {
             HStack {
                 Label(l("只读查看，不启动 AI"), systemImage: "eye").font(.caption).foregroundStyle(.secondary)
                 Spacer()
-                Text(AssistantPaths.display(dataDirectory.appendingPathComponent("codex").path))
+                Text(AssistantPaths.display(dataDirectory.appendingPathComponent(conversation.agent.engine == .codex ? "codex" : "delivery-ledger.json").path))
                     .font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
             }.padding(.horizontal, 22).padding(.vertical, 14)
         }
@@ -56,16 +56,16 @@ struct ConversationHistoryView: AssistantLocalizedView {
         .task { await reload() }
     }
 
-    private func historyRow(_ entry: CodexHistory.Entry) -> some View {
+    private func historyRow(_ entry: ConversationHistory.Entry) -> some View {
         VStack(alignment: .leading, spacing: 9) {
             HStack {
-                Label(entry.kind == .user ? l("用户消息") : entry.kind == .assistant ? l("AI 回复") : l("执行记录"),
-                      systemImage: entry.kind == .user ? "person.crop.circle" : entry.kind == .assistant ? "sparkles" : "terminal")
+                Label(entry.kind == .user ? l("用户消息") : entry.kind == .assistant ? l("AI 回复") : entry.kind == .status ? l("处理状态") : l("执行记录"),
+                      systemImage: entry.kind == .user ? "person.crop.circle" : entry.kind == .assistant ? "sparkles" : entry.kind == .status ? "info.circle" : "terminal")
                     .font(.caption.weight(.semibold)).foregroundStyle(entry.kind == .user ? AssistantTheme.accent : AssistantTheme.secondary)
                 Spacer()
                 Text(displayDate(entry.timestamp)).font(.caption.monospaced()).foregroundStyle(.secondary)
             }
-            Text(verbatim: entry.kind == .execution ? tr(entry.text) : entry.text)
+            Text(verbatim: entry.kind == .execution || entry.kind == .status ? diagnostic(entry.text) : entry.text)
                 .font(.system(size: 13)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
             if !entry.detail.isEmpty {
                 DisclosureGroup(l("查看详情")) {
@@ -87,10 +87,10 @@ struct ConversationHistoryView: AssistantLocalizedView {
         guard !loading else { return }
         loading = true; failure = nil
         defer { loading = false }
-        let route = conversation.routingKey, directory = dataDirectory, count = limit
+        let chat = conversation, directory = dataDirectory, count = limit
         do {
             let result = try await Task.detached(priority: .userInitiated) {
-                try CodexHistory.load(route: route, dataDirectory: directory, limit: count)
+                try ConversationHistory.load(conversation: chat, dataDirectory: directory, limit: count)
             }.value
             try Task.checkCancellation()
             snapshot = result

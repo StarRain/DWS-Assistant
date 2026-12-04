@@ -102,6 +102,7 @@ public struct DeliveryRecord: Codable, Identifiable {
     public var state: State
     public var date: Date
     public var card: AICardReference?
+    var history: ConversationHistory.Turn?
     public var replyBodyHashes: [String]?
     public var replyPreparedAt: Date?
     public var sentMessageKeys: [String]?
@@ -140,14 +141,25 @@ public final class DeliveryLedger {
         return Digest.sha256(String(decoding: data, as: UTF8.self))
     }
     public func reserve(_ key: String, route: String) throws -> Bool {
+        try reserve(key, route: route, history: nil)
+    }
+    public func reserve(_ key: String, conversation: Conversation, message: String) throws -> Bool {
+        try reserve(key, route: conversation.id.uuidString, history: ConversationHistory.Turn(conversation, message: message))
+    }
+    private func reserve(_ key: String, route: String, history: ConversationHistory.Turn?) throws -> Bool {
         guard records[key] == nil else { return false }
         var next = records
-        next[key] = DeliveryRecord(id: key, route: route, state: .generating, date: Date())
+        next[key] = DeliveryRecord(id: key, route: route, state: .generating, date: Date(), history: history)
         try store.save(next, to: "delivery-ledger.json"); records = next
         return true
     }
-    public func mark(_ key: String, _ state: DeliveryRecord.State) throws {
+    public func mark(_ key: String, _ state: DeliveryRecord.State, textReply: String? = nil, failure: String? = nil) throws {
         var next = records; next[key]?.state = state
+        if next[key]?.history != nil {
+            next[key]?.history?.updatedAt = Date()
+            if let textReply { next[key]?.history?.textReply = Redaction.clean(textReply, limit: 32_768) }
+            if let failure { next[key]?.history?.failure = Redaction.clean(failure) }
+        }
         try store.save(next, to: "delivery-ledger.json"); records = next
     }
     public func attachCard(_ reference: AICardReference, to key: String) throws {
@@ -160,7 +172,7 @@ public final class DeliveryLedger {
               let reference = record.card, reference.interaction?.consumed == false else { return nil }
         let submission = try event.validate(reference: reference, conversation: conversation, now: now, currentSenderID: currentSenderID)
         let verified = !event.operatorOpenDingTalkID.isEmpty && event.operatorOpenDingTalkID == currentSenderID ? event.operatorOpenDingTalkID : nil
-        return try reserveCardJob(record: record, action: event.action, submission: submission, now: now, verifiedOperatorID: verified)
+        return try reserveCardJob(record: record, conversation: conversation, action: event.action, submission: submission, now: now, verifiedOperatorID: verified)
     }
     public func reserveExpiredCard(recordID: String, conversation: Conversation, now: Date = Date()) throws -> CardActionJob? {
         guard let record = records[recordID], record.route == conversation.id.uuidString, record.state == .accepted,
@@ -169,9 +181,9 @@ public final class DeliveryLedger {
               reference.profile == conversation.profile, reference.target == conversation.stableID,
               conversation.listen, conversation.autoReply, conversation.replyFormat == .aiCard,
               try interaction.matchesConfiguration(conversation) else { return nil }
-        return try reserveCardJob(record: record, action: "expire", submission: "", now: now)
+        return try reserveCardJob(record: record, conversation: conversation, action: "expire", submission: "", now: now)
     }
-    private func reserveCardJob(record: DeliveryRecord, action: String, submission: String, now: Date, verifiedOperatorID: String? = nil) throws -> CardActionJob? {
+    private func reserveCardJob(record: DeliveryRecord, conversation: Conversation, action: String, submission: String, now: Date, verifiedOperatorID: String? = nil) throws -> CardActionJob? {
         guard var reference = record.card, let interaction = reference.interaction, !interaction.consumed else { return nil }
         let key = Digest.sha256("card-action|" + record.id + "|" + interaction.token)
         guard records[key] == nil else { return nil }
@@ -180,7 +192,10 @@ public final class DeliveryLedger {
         reference.interaction?.consumed = true
         var next = records
         next[record.id]?.card = reference
-        next[key] = DeliveryRecord(id: key, route: record.route, state: .generating, date: now, card: reference)
+        let payload = (try? JSONSerialization.jsonObject(with: Data(submission.utf8))) as? [String: Any]
+        let message = action == "cancel" ? "取消" : payload.flatMap(ConversationHistory.cardSubmission)
+        next[key] = DeliveryRecord(id: key, route: record.route, state: .generating, date: now, card: reference,
+                                   history: ConversationHistory.Turn(conversation, message: message))
         try store.save(next, to: "delivery-ledger.json"); records = next
         return CardActionJob(key: key, reference: reference, action: action, submission: submission, verifiedOperatorID: verifiedOperatorID)
     }
