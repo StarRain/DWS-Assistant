@@ -76,9 +76,22 @@ public struct CardInteraction: Codable, Equatable {
     public var consumed: Bool = false
     public var createdAt: Date? = nil
 
-    public static func fingerprint(_ conversation: Conversation) throws -> String {
+    private static func encodedConfiguration(_ conversation: Conversation) throws -> String {
         let encoder = JSONEncoder(); encoder.outputFormatting = .sortedKeys
-        return Digest.sha256(String(decoding: try encoder.encode(conversation), as: UTF8.self))
+        return String(decoding: try encoder.encode(conversation), as: UTF8.self)
+    }
+
+    public static func fingerprint(_ conversation: Conversation) throws -> String {
+        Digest.sha256(try encodedConfiguration(conversation))
+    }
+
+    public func matchesConfiguration(_ conversation: Conversation) throws -> Bool {
+        let encoded = try Self.encodedConfiguration(conversation)
+        if Digest.sha256(encoded) == configuration { return true }
+        guard conversation.agent.engine == .antigravity else { return false }
+        // A pending card issued before the rename still binds every other setting.
+        let legacy = encoded.replacingOccurrences(of: #""engine":"antigravity""#, with: #""engine":"gemini""#)
+        return Digest.sha256(legacy) == configuration
     }
 }
 
@@ -156,7 +169,7 @@ public struct CardActionEvent {
               conversationID.isEmpty || interaction.conversationID.isEmpty || conversationID == interaction.conversationID,
               interaction.expiresAt > now, time <= now.addingTimeInterval(300),
               time > (interaction.createdAt ?? interaction.expiresAt.addingTimeInterval(-86_400)).addingTimeInterval(-5),
-              interaction.configuration == (try CardInteraction.fingerprint(conversation)),
+              try interaction.matchesConfiguration(conversation),
               conversation.listen, conversation.autoReply,
               conversation.replyFormat == .aiCard || (nativeApproval && conversation.agent.engine == .codex && conversation.agent.permission == .requestApproval) else { throw AssistantError.invalid("卡片已处理、已过期或会话配置已改变") }
         if action == "cancel" { return "已取消" }

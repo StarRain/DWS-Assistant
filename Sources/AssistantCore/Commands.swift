@@ -90,16 +90,28 @@ public enum Commands {
         let flowStatus = processing && reference.interaction == nil ? "INPUTTING" : "FINISH"
         return try dws(["chat", "message", "update-a2ui-card", "--biz-id", reference.bizID, "--content", "-", "--flow-status", flowStatus, "--profile", reference.profile, "--format", "json", "--yes"], config: config, stdin: content, timeout: 45)
     }
-    public static func geminiCLI(_ settings: AgentSettings, prompt: String, config: AssistantConfig, fallbackDirectory: URL = AssistantPaths.dataDirectory.appendingPathComponent("agent-workspace"), images: [String] = []) throws -> CommandSpec {
+    public static func antigravityCLI(_ settings: AgentSettings, prompt: String, config: AssistantConfig, fallbackDirectory: URL = AssistantPaths.dataDirectory.appendingPathComponent("agent-workspace"), images: [String] = []) throws -> CommandSpec {
         try Validation.agent(settings)
-        guard settings.engine == .gemini else { throw AssistantError.invalid("该引擎必须使用官方 DWS 适配器") }
-        let references = images.map { "@" + $0.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: " ", with: "\\ ") }.joined(separator: " ")
-        var args = ["--prompt", "请根据标准输入中的上下文生成回复。" + (references.isEmpty ? "" : "\n附图：\n" + references), "--output-format", "json", "--approval-mode", settings.permission == .full ? "yolo" : "plan"]
+        guard settings.engine == .antigravity else { throw AssistantError.invalid("该引擎必须使用官方 DWS 适配器") }
+        var args = ["--input-format", "stream-json", "--output-format", "stream-json", "--print-timeout", "\(settings.timeout)s"]
+        args += settings.permission == .full ? ["--dangerously-skip-permissions"] : ["--mode", "plan"]
         if !settings.model.isEmpty { args += ["--model", settings.model] }
-        for path in settings.additionalDirectories { args += ["--include-directories", path] }
-        for path in Set(images.map { URL(fileURLWithPath: $0).deletingLastPathComponent().path }).sorted() { args += ["--include-directories", path] }
+        let imageDirectories = images.map { URL(fileURLWithPath: $0).deletingLastPathComponent().path }
+        for path in settings.additionalDirectories + Set(imageDirectories).sorted() { args += ["--add-dir", path] }
+        var text = "请根据以下钉钉会话内容回复。\n" + (try AgentRules.prompt(prompt, rules: settings.rules))
+        if !images.isEmpty { text += "\n请读取这些附图文件：\n" + images.joined(separator: "\n") }
+        let message: [String: Any] = ["event": "user", "message": ["content": text]]
+        let input = try JSONSerialization.data(withJSONObject: message, options: [.withoutEscapingSlashes])
         let workdir = try AssistantPaths.agentWorkdir(settings.workdir, fallback: fallbackDirectory)
-        return CommandSpec(executable: try Executables.resolve("gemini", overrides: config.executablePaths), arguments: args, stdin: try AgentRules.prompt(prompt, rules: settings.rules), directory: workdir, environment: Executables.environment(overrides: config.executablePaths), timeout: TimeInterval(settings.timeout))
+        var command = CommandSpec(executable: try Executables.resolve("agy", overrides: config.executablePaths),
+                                  arguments: args, stdin: String(decoding: input, as: UTF8.self) + "\n", directory: workdir,
+                                  environment: Executables.environment(overrides: config.executablePaths), timeout: TimeInterval(settings.timeout))
+        command.stdoutRecord = { line in
+            guard let event = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any],
+                  event["event"] as? String == "result", let result = event["result"] as? [String: Any] else { return nil }
+            return try? JSONSerialization.data(withJSONObject: result)
+        }
+        return command
     }
     public static func officialAgent(_ settings: AgentSettings, prompt: String, route: String, bridgePath: String, stateDirectory: String, config: AssistantConfig, images: [String] = [], sessionTitle: String = "", reportProgress: Bool = false) throws -> CommandSpec {
         var settings = settings
@@ -107,7 +119,7 @@ public enum Commands {
         let authorizedDirectories = settings.authorizedDirectories
         let privateWorkspace = settings.workdir.isEmpty
         let fallback = URL(fileURLWithPath: stateDirectory, isDirectory: true).appendingPathComponent("workspace", isDirectory: true)
-        guard settings.engine != .gemini else { return try geminiCLI(settings, prompt: prompt, config: config, fallbackDirectory: fallback, images: images) }
+        guard settings.engine != .antigravity else { return try antigravityCLI(settings, prompt: prompt, config: config, fallbackDirectory: fallback, images: images) }
         settings.workdir = try AssistantPaths.agentWorkdir(settings.workdir, fallback: fallback)
         if settings.engine == .claude || settings.engine == .qoder {
             let defaults = EngineDefaults.read(engine: settings.engine, workdir: settings.workdir)
@@ -169,7 +181,30 @@ public enum Commands {
     }
     public static func finalAnswer(_ result: CommandResult, engine: Engine, executionTimeout: Int? = nil) throws -> String {
         let obj = (try? JSONSerialization.jsonObject(with: Data(result.stdout.utf8))) as? [String: Any]
-        if obj?["is_error"] as? Bool == true || obj?["error"] != nil {
+        if engine == .antigravity {
+            for line in result.stderr.split(whereSeparator: \.isNewline) where line.hasPrefix("AGY_ERROR: ") {
+                let data = Data(line.dropFirst("AGY_ERROR: ".count).utf8)
+                guard let error = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { continue }
+                if error["reason"] as? String == "print_timeout" {
+                    if let seconds = executionTimeout { throw ReplyTimeout.executionLimit(seconds: seconds) }
+                    throw ReplyTimeout.engineReported(engine: engine)
+                }
+                if error["status"] as? String == "UNAUTHENTICATED" {
+                    throw AssistantError.command("请在终端运行 agy，完成 Antigravity 的 Google 账号登录")
+                }
+                if let message = error["short_error"] as? String, !message.isEmpty {
+                    throw AssistantError.command("Antigravity：" + Redaction.clean(message))
+                }
+            }
+            if let error = obj?["error"] as? String, !error.isEmpty {
+                throw AssistantError.command("Antigravity：" + Redaction.clean(error))
+            }
+            if obj?["status"] as? String != "SUCCESS" {
+                let diagnostic = Redaction.clean(result.stderr.trimmingCharacters(in: .whitespacesAndNewlines))
+                throw AssistantError.command(diagnostic.isEmpty ? "Antigravity 未返回成功的最终结果" : "Antigravity：" + diagnostic)
+            }
+        }
+        if engine != .antigravity && (obj?["is_error"] as? Bool == true || obj?["error"] != nil) {
             let message: String
             switch obj?["reason"] as? String {
             case "execution_timeout":
@@ -193,7 +228,7 @@ public enum Commands {
             throw AssistantError.command("\(engine.title)：\(message)")
         }
         _ = try result.checked()
-        let answer = obj?[engine == .gemini ? "response" : "result"] as? String
+        let answer = obj?[engine == .antigravity ? "response" : "result"] as? String
         guard let answer, !answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, answer.utf8.count <= 32_768 else { throw AssistantError.command("没有取得有效的最终回复，或回复超过 32 KiB") }
         return answer
     }

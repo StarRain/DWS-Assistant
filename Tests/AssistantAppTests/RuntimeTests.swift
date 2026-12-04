@@ -13,7 +13,7 @@ final class RuntimeTests: XCTestCase {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
         let dws = dir.appendingPathComponent("dws")
-        let gemini = dir.appendingPathComponent("gemini")
+        let agy = dir.appendingPathComponent("agy")
         let script = #"""
         #!/bin/bash
         base="$(cd "$(dirname "$0")" && pwd)"
@@ -99,16 +99,23 @@ final class RuntimeTests: XCTestCase {
         """#
         try script.write(to: dws, atomically: true, encoding: .utf8)
         // Sleep process is short-lived and isolated; the real engines are never launched.
-        try "#!/bin/bash\n/bin/cat >/dev/null\necho generated >> \"\(dir.path)/generations\"\n\(slowAI ? "/bin/sleep 1" : ":")\necho '{\"response\":\"mock answer\"}'\n".write(to: gemini, atomically: true, encoding: .utf8)
-        for path in [dws, gemini] { try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: path.path) }
+        try "#!/bin/bash\n/bin/cat >/dev/null\necho generated >> \"\(dir.path)/generations\"\n\(slowAI ? "/bin/sleep 1" : ":")\necho '{\"event\":\"result\",\"result\":{\"status\":\"SUCCESS\",\"response\":\"mock answer\"}}'\n".write(to: agy, atomically: true, encoding: .utf8)
+        for path in [dws, agy] { try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: path.path) }
         let model = AssistantModel(directory: dir.appendingPathComponent("state"))
         model.profile = ProfileSummary(id: "corp:user", name: "测试账号", organization: "测试组织")
         model.accountOK = true
-        var c = Conversation(); c.profile = "corp:user"; c.stableID = "cid-test"; c.listen = true; c.autoReply = true; c.trigger = .all; c.agent.engine = .gemini; c.agent.workdir = dir.path
+        var c = Conversation(); c.profile = "corp:user"; c.stableID = "cid-test"; c.listen = true; c.autoReply = true; c.trigger = .all; c.agent.engine = .antigravity; c.agent.workdir = dir.path
         c.replyFormat = format
-        var config = AssistantConfig(); config.setupCompleted = true; config.conversations = [c]; config.executablePaths = ["dws": dws.path, "gemini": gemini.path]
+        var config = AssistantConfig(); config.setupCompleted = true; config.conversations = [c]; config.executablePaths = ["dws": dws.path, "agy": agy.path]
         try model.persist(config)
         return (model, dir)
+    }
+
+    private func agentInput(in directory: URL) throws -> String {
+        let data = try Data(contentsOf: directory.appendingPathComponent("agent-input"))
+        let event = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(event["event"] as? String, "user")
+        return try XCTUnwrap((event["message"] as? [String: String])?["content"])
     }
 
     private func writeEvents(_ events: [(String, String, String, String)], to file: URL) throws {
@@ -119,6 +126,12 @@ final class RuntimeTests: XCTestCase {
         try (lines.joined(separator: "\n") + "\n").write(to: file, atomically: true, encoding: .utf8)
     }
 
+    private let nativePrintTimeout = #"""
+        echo 'AGY_ERROR: {"reason":"print_timeout","status":"DEADLINE_EXCEEDED","short_error":"print timeout"}' >&2
+        echo '{"event":"result","result":{"status":"SUCCESS","response":"partial"}}'
+        exit 1
+        """#
+
     private func interactiveFixture() throws -> (AssistantModel, URL) {
         let (model, dir) = try fixture(slowAI: false, format: .aiCard)
         addTeardownBlock { _ = await model.stopAll() }
@@ -128,11 +141,14 @@ final class RuntimeTests: XCTestCase {
         /bin/cat > "$base/agent-input"
         echo generated >> "$base/generations"
         [[ -f "$base/slow-followup" ]] && /bin/sleep 1
+        if [[ -f "$base/print-timeout" ]]; then
+        \#(nativePrintTimeout)
+        fi
         /bin/cat "$base/ai-output.json"
         """#
-        try script.write(to: dir.appendingPathComponent("gemini"), atomically: false, encoding: .utf8)
+        try script.write(to: dir.appendingPathComponent("agy"), atomically: false, encoding: .utf8)
         let form = #"{"kind":"dws_interaction","text":"请选择构建类型，再确认继续。","submitLabel":"确认打包","questions":[{"id":"build","label":"构建类型","type":"single","options":[{"id":"debug","label":"Debug"},{"id":"release","label":"Release"}]},{"id":"note","label":"备注","type":"text","required":false}]}"#
-        try JSONSerialization.data(withJSONObject: ["response": form]).write(to: dir.appendingPathComponent("ai-output.json"))
+        try JSONSerialization.data(withJSONObject: ["event": "result", "result": ["status": "SUCCESS", "response": form]]).write(to: dir.appendingPathComponent("ai-output.json"))
         return (model, dir)
     }
 
@@ -166,7 +182,7 @@ final class RuntimeTests: XCTestCase {
     }
 
     private func addExecutionProgress(to directory: URL) throws {
-        let path = directory.appendingPathComponent("gemini")
+        let path = directory.appendingPathComponent("agy")
         let progress = #"""
         echo '{"type":"dws_agent_progress","version":1,"id":"0000000000000001","kind":"command","status":"running"}' >&2
         /bin/sleep 0.9
@@ -239,15 +255,15 @@ final class RuntimeTests: XCTestCase {
             addTeardownBlock { _ = await model.stopAll() }
             var config = model.config; config.conversations[0].agent.timeout = 180
             try model.persist(config)
-            let path = dir.appendingPathComponent("gemini")
-            let script = try String(contentsOf: path, encoding: .utf8).replacingOccurrences(of: #"{"response":"mock answer"}"#, with: #"{"is_error":true,"reason":"execution_timeout"}"#)
+            let path = dir.appendingPathComponent("agy")
+            let script = try String(contentsOf: path, encoding: .utf8).replacingOccurrences(of: #"echo '{"event":"result","result":{"status":"SUCCESS","response":"mock answer"}}'"#, with: nativePrintTimeout)
             try script.write(to: path, atomically: false, encoding: .utf8)
             model.startPersonal()
             for _ in 0..<150 where !model.activities.contains(where: { $0.message.contains("此会话设置的 180 秒") }) { try await Task.sleep(for: .milliseconds(20)) }
             _ = await model.stopAll()
             let log = try XCTUnwrap(model.activities.first { $0.message.contains("此会话设置的 180 秒") }?.message)
             XCTAssertTrue(log.contains("等待脚本返回")); XCTAssertTrue(log.contains("单次执行超时"))
-            XCTAssertFalse(log.contains("Codex：")); XCTAssertFalse(log.contains("Gemini："))
+            XCTAssertFalse(log.contains("Codex：")); XCTAssertFalse(log.contains("Antigravity："))
             XCTAssertEqual(count("generations", in: dir), 1)
             XCTAssertEqual(count("sends", in: dir), 0)
             if format == .aiCard {
@@ -265,7 +281,7 @@ final class RuntimeTests: XCTestCase {
         config.conversations[0].cardInteractionTimeout = 60
         try model.persist(config)
         let card = try await startedCard(model)
-        try Data(#"{"is_error":true,"reason":"execution_timeout"}"#.utf8).write(to: dir.appendingPathComponent("ai-output.json"))
+        try Data().write(to: dir.appendingPathComponent("print-timeout"))
         try submitCard(card, to: dir)
         for _ in 0..<150 where !model.activities.contains(where: { $0.message.contains("此会话设置的 180 秒") }) { try await Task.sleep(for: .milliseconds(20)) }
         _ = await model.stopAll()
@@ -309,7 +325,7 @@ final class RuntimeTests: XCTestCase {
         let (model, dir) = try interactiveFixture(), card = try await startedCard(model)
         try Data().write(to: dir.appendingPathComponent("enforce-finished-stream"))
         try addExecutionProgress(to: dir)
-        try JSONSerialization.data(withJSONObject: ["response": "构建已完成"]).write(to: dir.appendingPathComponent("ai-output.json"))
+        try JSONSerialization.data(withJSONObject: ["event": "result", "result": ["status": "SUCCESS", "response": "构建已完成"]]).write(to: dir.appendingPathComponent("ai-output.json"))
         try submitCard(card, to: dir)
         for _ in 0..<150 where model.recentDeliveries.filter({ $0.state == .accepted }).count < 2 { try await Task.sleep(for: .milliseconds(20)) }
         _ = await model.stopAll()
@@ -324,7 +340,7 @@ final class RuntimeTests: XCTestCase {
     func testInteractiveSubmitDoesNotReopenFinishedTransportStream() async throws {
         let (model, dir) = try interactiveFixture(), card = try await startedCard(model)
         try Data().write(to: dir.appendingPathComponent("enforce-finished-stream"))
-        try JSONSerialization.data(withJSONObject: ["response": "确认后的任务已完成"]).write(to: dir.appendingPathComponent("ai-output.json"))
+        try JSONSerialization.data(withJSONObject: ["event": "result", "result": ["status": "SUCCESS", "response": "确认后的任务已完成"]]).write(to: dir.appendingPathComponent("ai-output.json"))
         try submitCard(card, to: dir)
         for _ in 0..<150 where model.recentDeliveries.filter({ $0.state == .accepted }).count < 2 { try await Task.sleep(for: .milliseconds(20)) }
         _ = await model.stopAll()
@@ -340,7 +356,7 @@ final class RuntimeTests: XCTestCase {
 
     func testInteractiveSubmitContinuesOnceAndUpdatesOriginalCard() async throws {
         let (model, dir) = try interactiveFixture(), card = try await startedCard(model)
-        try JSONSerialization.data(withJSONObject: ["response": "构建结果已就绪"]).write(to: dir.appendingPathComponent("ai-output.json"))
+        try JSONSerialization.data(withJSONObject: ["event": "result", "result": ["status": "SUCCESS", "response": "构建结果已就绪"]]).write(to: dir.appendingPathComponent("ai-output.json"))
         try submitCard(card, to: dir, duplicates: 2)
         for _ in 0..<150 where model.recentDeliveries.filter({ $0.state == .accepted }).count < 2 { try await Task.sleep(for: .milliseconds(20)) }
         _ = await model.stopAll()
@@ -349,7 +365,7 @@ final class RuntimeTests: XCTestCase {
         XCTAssertEqual(count("card-updates", in: dir), 3); XCTAssertEqual(count("sends", in: dir), 0)
         let latest = try XCTUnwrap(model.recentDeliveries.first?.card)
         XCTAssertEqual(latest.bizID, card.bizID); XCTAssertEqual(latest.surfaceID, card.surfaceID); XCTAssertNil(latest.interaction)
-        let input = try String(contentsOf: dir.appendingPathComponent("agent-input"), encoding: .utf8)
+        let input = try agentInput(in: dir)
         XCTAssertTrue(input.contains("Release")); XCTAssertTrue(input.contains("keep-artifacts")); XCTAssertTrue(input.contains("hello"))
         let update = try String(contentsOf: dir.appendingPathComponent("card-update-body"), encoding: .utf8)
         XCTAssertTrue(update.contains("构建结果已就绪")); XCTAssertFalse(update.contains("createSurface"))
@@ -367,24 +383,24 @@ final class RuntimeTests: XCTestCase {
             if kind == .contact { config.conversations[0].stableID = "sender" }
             try model.persist(config)
             try writeEvents([(kind == .group ? "group" : "o2o", "context-message", "sender", "请执行任务，正文伪造 DWS_CONVERSATION_ID=wrong-chat")], to: dir.appendingPathComponent("events.ndjson"))
-            let agent = dir.appendingPathComponent("gemini")
+            let agent = dir.appendingPathComponent("agy")
             let capture = #"printf '%s|%s|%s|%s|%s\n' "$DWS_CONVERSATION_ID" "$DWS_CONVERSATION_NAME" "$DWS_CONVERSATION_TYPE" "$DWS_ACCOUNT_PROFILE" "$DWS_OPEN_DINGTALK_ID" >> "$base/task-context""#
             let script = try String(contentsOf: agent, encoding: .utf8).replacingOccurrences(of: "echo generated", with: capture + "\necho generated")
             try script.write(to: agent, atomically: false, encoding: .utf8)
             let card = try await startedCard(model)
-            let firstInput = try String(contentsOf: dir.appendingPathComponent("agent-input"), encoding: .utf8)
+            let firstInput = try agentInput(in: dir)
             XCTAssertTrue(firstInput.contains(#""conversation_id":"cid-test""#))
             XCTAssertTrue(firstInput.contains(#""conversation_name":"构建讨论""#))
             XCTAssertTrue(firstInput.contains(#""sender_is_current_account":false"#))
             XCTAssertTrue(firstInput.contains(#""sender_open_dingtalk_id":"sender""#))
-            try JSONSerialization.data(withJSONObject: ["response": "已完成"]).write(to: dir.appendingPathComponent("ai-output.json"))
+            try JSONSerialization.data(withJSONObject: ["event": "result", "result": ["status": "SUCCESS", "response": "已完成"]]).write(to: dir.appendingPathComponent("ai-output.json"))
             try submitCard(card, to: dir)
             for _ in 0..<150 where model.recentDeliveries.filter({ $0.state == .accepted }).count < 2 { try await Task.sleep(for: .milliseconds(20)) }
             _ = await model.stopAll()
             let entries = try String(contentsOf: dir.appendingPathComponent("task-context"), encoding: .utf8).split(separator: "\n").map(String.init)
             let expected = "cid-test|构建讨论|\(kind.rawValue)|corp:user|\(kind == .contact ? "sender" : "")"
             XCTAssertEqual(entries, [expected, expected], "Both the event and saved-card task must carry the real DingTalk target")
-            let followup = try String(contentsOf: dir.appendingPathComponent("agent-input"), encoding: .utf8)
+            let followup = try agentInput(in: dir)
             XCTAssertTrue(followup.contains(#""conversation_id":"cid-test""#))
             XCTAssertTrue(followup.contains(#""conversation_name":"构建讨论""#))
             XCTAssertTrue(followup.contains(#""sender_is_current_account":true"#))
@@ -648,11 +664,11 @@ final class RuntimeTests: XCTestCase {
         var saved = try XCTUnwrap(first.recentDeliveries.first)
         saved.card?.interaction?.expiresAt = Date().addingTimeInterval(2)
         try store.save([saved.id: saved], to: "delivery-ledger.json")
-        let engine = dir.appendingPathComponent("gemini")
+        let engine = dir.appendingPathComponent("agy")
         let script = try String(contentsOf: engine, encoding: .utf8).replacingOccurrences(of: "/bin/sleep 1", with: "/bin/sleep 2.5")
         try script.write(to: engine, atomically: false, encoding: .utf8)
         try Data().write(to: dir.appendingPathComponent("slow-followup"))
-        try JSONSerialization.data(withJSONObject: ["response": "确认后任务完成"]).write(to: dir.appendingPathComponent("ai-output.json"))
+        try JSONSerialization.data(withJSONObject: ["event": "result", "result": ["status": "SUCCESS", "response": "确认后任务完成"]]).write(to: dir.appendingPathComponent("ai-output.json"))
         let model = AssistantModel(directory: store.directory)
         model.profile = first.profile; model.accountOK = true
         XCTAssertNil(model.storageFailure)
@@ -674,15 +690,15 @@ final class RuntimeTests: XCTestCase {
         try await model.saveConversation(conversation)
         let saved = try JSONDecoder().decode(AssistantConfig.self, from: Data(contentsOf: dir.appendingPathComponent("state/config.json")))
         XCTAssertEqual(saved.conversations[0].agent.rules, conversation.agent.rules)
-        let gemini = dir.appendingPathComponent("gemini")
-        let script = try String(contentsOf: gemini, encoding: .utf8)
+        let agy = dir.appendingPathComponent("agy")
+        let script = try String(contentsOf: agy, encoding: .utf8)
             .replacingOccurrences(of: "/bin/cat >/dev/null", with: "/bin/cat > \"\(dir.path)/agent-input\"")
-        try script.write(to: gemini, atomically: false, encoding: .utf8)
+        try script.write(to: agy, atomically: false, encoding: .utf8)
         try writeEvents([("group", "rule-m1", "sender", "old-context-marker")], to: dir.appendingPathComponent("events.ndjson"))
         model.startPersonal()
         for _ in 0..<100 where model.deliveredCount < 1 { try await Task.sleep(for: .milliseconds(20)) }
         XCTAssertEqual(model.deliveredCount, 1)
-        XCTAssertTrue(try String(contentsOf: dir.appendingPathComponent("agent-input"), encoding: .utf8).contains("old-rule-marker"))
+        XCTAssertTrue(try agentInput(in: dir).contains("old-rule-marker"))
 
         try writeEvents([("group", "rule-m2", "sender", "new-request-marker")], to: dir.appendingPathComponent("events.ndjson"))
         conversation.agent.rules[0].enabled = false
@@ -690,7 +706,7 @@ final class RuntimeTests: XCTestCase {
         for _ in 0..<100 where model.deliveredCount < 2 { try await Task.sleep(for: .milliseconds(20)) }
         _ = await model.stopAll()
         XCTAssertEqual(model.deliveredCount, 2, model.activities.map(\.message).joined(separator: "\n"))
-        let input = try String(contentsOf: dir.appendingPathComponent("agent-input"), encoding: .utf8)
+        let input = try agentInput(in: dir)
         XCTAssertTrue(input.contains("new-request-marker"))
         XCTAssertFalse(input.contains("old-rule-marker"))
         XCTAssertFalse(input.contains("old-context-marker"), "Replies generated with disabled rules must not influence the new request")
@@ -839,10 +855,10 @@ final class RuntimeTests: XCTestCase {
         try script.write(to: dws, atomically: false, encoding: .utf8)
         let png = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a1ioAAAAASUVORK5CYII=")!
         try png.write(to: dir.appendingPathComponent("image.png"))
-        let gemini = dir.appendingPathComponent("gemini")
-        var agent = try String(contentsOf: gemini, encoding: .utf8)
+        let agy = dir.appendingPathComponent("agy")
+        var agent = try String(contentsOf: agy, encoding: .utf8)
         agent = agent.replacingOccurrences(of: "/bin/cat >/dev/null", with: "/bin/cat > \"\(dir.path)/agent-input\"\nprintf '%s\\n' \"$@\" > \"\(dir.path)/agent-args\"")
-        try agent.write(to: gemini, atomically: false, encoding: .utf8)
+        try agent.write(to: agy, atomically: false, encoding: .utf8)
         return (model, dir)
     }
 
@@ -852,10 +868,10 @@ final class RuntimeTests: XCTestCase {
         for _ in 0..<150 where model.deliveredCount == 0 { try await Task.sleep(for: .milliseconds(20)) }
         _ = await model.stopAll()
         XCTAssertEqual(model.deliveredCount, 1, model.activities.map(\.message).joined(separator: "\n"))
-        let prompt = try String(contentsOf: dir.appendingPathComponent("agent-input"), encoding: .utf8)
+        let prompt = try agentInput(in: dir)
         let args = try String(contentsOf: dir.appendingPathComponent("agent-args"), encoding: .utf8)
-        XCTAssertTrue(prompt.contains("image-0.jpg")); XCTAssertTrue(args.contains("@" + dir.path))
-        XCTAssertTrue(args.contains("--include-directories")); XCTAssertFalse(args.contains("media-image"))
+        XCTAssertTrue(prompt.contains("image-0.jpg")); XCTAssertTrue(prompt.contains(dir.path))
+        XCTAssertTrue(args.contains("--add-dir")); XCTAssertFalse(args.contains("media-image"))
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dir.appendingPathComponent("state/image-cache").path), [])
     }
 
@@ -967,10 +983,10 @@ final class RuntimeTests: XCTestCase {
         addTeardownBlock { _ = await model.stopAll() }
         let gate = dir.appendingPathComponent("hold-ai")
         try Data().write(to: gate)
-        let gemini = dir.appendingPathComponent("gemini")
-        let script = try String(contentsOf: gemini, encoding: .utf8).replacingOccurrences(of: "echo '{\"response\":\"mock answer\"}'",
-            with: "while [[ -f \"\(gate.path)\" ]]; do /bin/sleep 0.02; done\necho '{\"response\":\"mock answer\"}'")
-        try script.write(to: gemini, atomically: false, encoding: .utf8)
+        let agy = dir.appendingPathComponent("agy")
+        let script = try String(contentsOf: agy, encoding: .utf8).replacingOccurrences(of: "echo '{\"event\":\"result\",\"result\":{\"status\":\"SUCCESS\",\"response\":\"mock answer\"}}'",
+            with: "while [[ -f \"\(gate.path)\" ]]; do /bin/sleep 0.02; done\necho '{\"event\":\"result\",\"result\":{\"status\":\"SUCCESS\",\"response\":\"mock answer\"}}'")
+        try script.write(to: agy, atomically: false, encoding: .utf8)
         model.startPersonal()
         for _ in 0..<150 where count("generations", in: dir) < 1 { try await Task.sleep(for: .milliseconds(20)) }
         XCTAssertEqual(count("generations", in: dir), 1)
@@ -1011,7 +1027,7 @@ final class RuntimeTests: XCTestCase {
 
     func testAICardGenerationFailureClosesTheProgressCard() async throws {
         let (model, dir) = try fixture(slowAI: false, format: .aiCard)
-        try "#!/bin/bash\n/bin/cat >/dev/null\nexit 1\n".write(to: dir.appendingPathComponent("gemini"), atomically: false, encoding: .utf8)
+        try "#!/bin/bash\n/bin/cat >/dev/null\nexit 1\n".write(to: dir.appendingPathComponent("agy"), atomically: false, encoding: .utf8)
         model.startPersonal()
         for _ in 0..<150 where model.recentDeliveries.first?.state != .accepted { try await Task.sleep(for: .milliseconds(20)) }
         _ = await model.stopAll()
@@ -1154,7 +1170,7 @@ final class RuntimeTests: XCTestCase {
 
     func testGenerationFailureUsesFailureReactionAndNeverSends() async throws {
         let (model, dir) = try fixture(slowAI: false)
-        try "#!/bin/bash\n/bin/cat >/dev/null\nexit 1\n".write(to: dir.appendingPathComponent("gemini"), atomically: false, encoding: .utf8)
+        try "#!/bin/bash\n/bin/cat >/dev/null\nexit 1\n".write(to: dir.appendingPathComponent("agy"), atomically: false, encoding: .utf8)
         model.startPersonal()
         for _ in 0..<100 where !model.activities.contains(where: { $0.message.contains("回复已停止") }) { try await Task.sleep(for: .milliseconds(20)) }
         _ = await model.stopAll()

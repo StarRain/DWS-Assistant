@@ -9,6 +9,8 @@ public struct CommandSpec {
     public var environment: [String: String]?
     public var timeout: TimeInterval
     public var streaming: Bool
+    /// Extract the terminal payload from a line-oriented protocol without retaining tool output.
+    public var stdoutRecord: ((Data) -> Data?)?
     public var keepInputOpen: Bool
     public init(executable: String, arguments: [String], stdin: String? = nil, directory: String? = nil, environment: [String: String]? = nil, timeout: TimeInterval = 45, streaming: Bool = false, keepInputOpen: Bool = false) {
         self.executable = executable; self.arguments = arguments; self.stdin = stdin
@@ -132,7 +134,17 @@ public final class ProcessJob: @unchecked Sendable {
     private func drain(_ handle: FileHandle, isError: Bool, group: DispatchGroup, onLine: @escaping (String, Bool) -> Void) {
         DispatchQueue.global(qos: .utility).async { [self] in
             defer { try? handle.close(); group.leave() }
-            var pending = Data()
+            var pending = Data(), skipLine = false
+            let select = isError ? nil : spec.stdoutRecord
+            func receive(_ line: Data) {
+                if let select {
+                    if let record = select(line) {
+                        lock.lock()
+                        outputData = record
+                        lock.unlock()
+                    }
+                } else { onLine(String(decoding: line, as: UTF8.self), isError) }
+            }
             do {
                 var buffer = [UInt8](repeating: 0, count: 8192)
                 while true {
@@ -147,7 +159,7 @@ public final class ProcessJob: @unchecked Sendable {
                     let data = Data(buffer.prefix(countRead))
                     lock.lock()
                     let limit = isError ? 65_536 : 2_097_152
-                    if isError { errorData.append(data) } else { outputData.append(data) }
+                    if isError { errorData.append(data) } else if select == nil { outputData.append(data) }
                     let count = isError ? errorData.count : outputData.count
                     if count > limit {
                         if spec.streaming {
@@ -160,13 +172,17 @@ public final class ProcessJob: @unchecked Sendable {
                     lock.unlock()
                     pending.append(data)
                     while let end = pending.firstIndex(of: 10) {
-                        let line = String(decoding: pending[..<end], as: UTF8.self)
+                        if !skipLine { receive(Data(pending[..<end])) }
+                        skipLine = false
                         pending.removeSubrange(...end)
-                        onLine(line, isError)
                     }
-                    if pending.count > 262_144 { cancel(AssistantError.outputLimit); pending.removeAll() }
+                    if pending.count > 262_144 {
+                        if select == nil { cancel(AssistantError.outputLimit) }
+                        skipLine = true
+                        pending.removeAll()
+                    }
                 }
-                if !pending.isEmpty { onLine(String(decoding: pending, as: UTF8.self), isError) }
+                if !pending.isEmpty && !skipLine { receive(pending) }
             } catch { cancel(error) }
         }
     }

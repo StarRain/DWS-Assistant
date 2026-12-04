@@ -60,8 +60,38 @@ public final class JSONStore {
     }
     public func save<T: Encodable>(_ value: T, to name: String) throws {
         let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        let url = directory.appendingPathComponent(name)
-        try encoder.encode(value).write(to: url, options: .atomic)
+        try write(encoder.encode(value), to: directory.appendingPathComponent(name))
+    }
+
+    public func loadConfiguration() throws -> AssistantConfig {
+        let url = directory.appendingPathComponent("config.json")
+        let data: Data
+        do { data = try Data(contentsOf: url) }
+        catch CocoaError.fileReadNoSuchFile { return AssistantConfig() }
+        let config = try JSONDecoder().decode(AssistantConfig.self, from: data)
+        try Validation.configuration(config)
+        // Patch only the retired identifier after validating the complete configuration.
+        // Preserve unknown fields written by another version of the app.
+        if var json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+           var chats = json["conversations"] as? [[String: Any]], var paths = json["executablePaths"] as? [String: String] {
+            var migrated = paths.removeValue(forKey: "gemini") != nil
+            for index in chats.indices {
+                guard var agent = chats[index]["agent"] as? [String: Any], agent["engine"] as? String == "gemini" else { continue }
+                agent["engine"] = "antigravity"
+                chats[index]["agent"] = agent
+                migrated = true
+            }
+            if migrated {
+                json["executablePaths"] = paths
+                json["conversations"] = chats
+                try write(JSONSerialization.data(withJSONObject: json, options: [.prettyPrinted, .sortedKeys]), to: url)
+            }
+        }
+        return config
+    }
+
+    private func write(_ data: Data, to url: URL) throws {
+        try data.write(to: url, options: .atomic)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
     }
 }
@@ -138,7 +168,7 @@ public final class DeliveryLedger {
               interaction.expiresAt <= now, !reference.bizID.isEmpty,
               reference.profile == conversation.profile, reference.target == conversation.stableID,
               conversation.listen, conversation.autoReply, conversation.replyFormat == .aiCard,
-              interaction.configuration == (try CardInteraction.fingerprint(conversation)) else { return nil }
+              try interaction.matchesConfiguration(conversation) else { return nil }
         return try reserveCardJob(record: record, action: "expire", submission: "", now: now)
     }
     private func reserveCardJob(record: DeliveryRecord, action: String, submission: String, now: Date, verifiedOperatorID: String? = nil) throws -> CardActionJob? {

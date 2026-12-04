@@ -9,14 +9,14 @@ public struct CLITool: Identifiable, Hashable {
     public var title: String { engine?.title ?? "钉钉 DWS" }
     public static let all = [CLITool(id: "dws")] + Engine.installedCLIEngines.map { CLITool(id: $0.rawValue) }
 
-    public var npmPackage: String {
+    public var npmPackage: String? {
         switch id {
         case "codex": return "@openai/codex"
         case "claude": return "@anthropic-ai/claude-code"
         case "qoder", "qoderwork": return "@qoder-ai/qodercli"
         case "opencode": return "opencode-ai"
         case "workbuddy", "codebuddy": return "@tencent-ai/codebuddy-code"
-        case "gemini": return "@google/gemini-cli"
+        case "antigravity": return nil
         case "pi": return "@earendil-works/pi-coding-agent"
         default: return "dingtalk-workspace-cli"
         }
@@ -32,7 +32,7 @@ public struct CLITool: Identifiable, Hashable {
         case "opencode": address = "https://opencode.ai/docs/"
         case "workbuddy": address = "https://www.codebuddy.cn/work/"
         case "codebuddy": address = "https://www.codebuddy.ai/docs/cli/quickstart"
-        case "gemini": address = "https://geminicli.com/docs/get-started/installation/"
+        case "antigravity": address = "https://antigravity.google/cli"
         case "pi": address = "https://github.com/earendil-works/pi"
         default: address = "https://github.com/DingTalk-Real-AI/dingtalk-workspace-cli#installation"
         }
@@ -94,7 +94,7 @@ public enum CLIInstallSource: Equatable {
         }
         // A local node_modules directory, pnpm store or Bun global directory is
         // not an npm global prefix. Never replace it through another manager.
-        let packages = [tool.npmPackage] + (tool.id == "pi" ? ["@mariozechner/pi-coding-agent"] : [])
+        let packages = [tool.npmPackage].compactMap { $0 } + (tool.id == "pi" ? ["@mariozechner/pi-coding-agent"] : [])
         for package in packages {
             if let range = resolved.range(of: "/lib/node_modules/" + package + "/") {
                 return .npm(prefix: String(resolved[..<range.lowerBound]), package: package)
@@ -243,14 +243,26 @@ public struct CLIToolService {
             }
             throw AssistantError.command("无法读取官方版本信息")
         }
-        let package: String
-        if case .npm(_, let installedPackage) = installation.source { package = installedPackage }
-        else { package = tool.npmPackage }
-        return .release(try await registryVersion(package: package))
+        if case .npm(_, let installedPackage) = installation.source {
+            return .release(try await registryVersion(package: installedPackage))
+        }
+        return try await availableRelease(tool: tool)
     }
 
     public func availableRelease(tool: CLITool) async throws -> CLIUpdateCheck {
-        .release(try await registryVersion(package: tool.npmPackage))
+        if let package = tool.npmPackage { return .release(try await registryVersion(package: package)) }
+        #if arch(arm64)
+        let platform = "darwin_arm64"
+        #else
+        let platform = "darwin_amd64"
+        #endif
+        let url = URL(string: "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/" + platform + ".json")!
+        let data = try await fetch(url)
+        let manifest = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        guard let value = manifest?["version"] as? String, let version = CLIVersion(value) else {
+            throw AssistantError.command("无法读取官方版本信息")
+        }
+        return .release(version)
     }
 
     private func registryVersion(package: String) async throws -> CLIVersion {
@@ -267,8 +279,8 @@ public struct CLIToolService {
         guard let installed = installation else {
             // These channels are distributed with their desktop host by DWS.
             guard !tool.isDesktopChannel, overrides[tool.executable, default: ""].isEmpty,
-                  let npm = resolve("npm") else { return .documentation(tool.documentationURL) }
-            return .command(command(npm, ["install", "--global", tool.npmPackage + "@latest"], overrides: overrides, timeout: 600))
+                  let package = tool.npmPackage, let npm = resolve("npm") else { return .documentation(tool.documentationURL) }
+            return .command(command(npm, ["install", "--global", package + "@latest"], overrides: overrides, timeout: 600))
         }
         switch installed.source {
         case .application(let app): return .application(app)
@@ -292,7 +304,7 @@ public struct CLIToolService {
             let args: [String]
             switch tool.executable {
             case "dws": args = ["upgrade", "--yes"]
-            case "claude", "qodercli", "codebuddy": args = ["update"]
+            case "agy", "claude", "qodercli", "codebuddy": args = ["update"]
             case "opencode": args = ["upgrade"]
             default: return .documentation(tool.documentationURL)
             }

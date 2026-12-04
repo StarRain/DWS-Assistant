@@ -131,6 +131,7 @@ final class CLIToolsModelTests: XCTestCase {
 }
 
 private func mockRelease(_ url: URL, version: String = "1.2.0") throws -> Data {
+    if url.path.hasPrefix("/manifests/") { return try JSONSerialization.data(withJSONObject: ["version": version]) }
     let package = String(url.absoluteString.dropFirst("https://registry.npmjs.org/".count).dropLast("/latest".count)).removingPercentEncoding!
     return try JSONSerialization.data(withJSONObject: ["name": package, "version": version])
 }

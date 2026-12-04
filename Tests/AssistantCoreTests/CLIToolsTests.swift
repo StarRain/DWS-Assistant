@@ -94,7 +94,7 @@ final class CLIToolsTests: XCTestCase {
         let calls = await recorder.commands
         XCTAssertEqual(calls.map(\.arguments), [["upgrade", "--check", "--format", "json"], ["update", "--check"]])
         do {
-            _ = try await service.check(tool: tool("gemini"), installation: installation("/tools/gemini", tool: tool("gemini")), overrides: [:])
+            _ = try await service.check(tool: tool("claude"), installation: installation("/tools/claude", tool: tool("claude")), overrides: [:])
             XCTFail("A response for another package must not be accepted")
         } catch { /* expected */ }
     }
@@ -160,7 +160,7 @@ final class CLIToolsTests: XCTestCase {
         let release = try await service.availableRelease(tool: tool("codex"))
         XCTAssertEqual(release, .release(CLIVersion("1.2.3")!))
         do {
-            _ = try await service.availableRelease(tool: tool("gemini"))
+            _ = try await service.availableRelease(tool: tool("claude"))
             XCTFail("A different package's version is not an installable version")
         } catch { /* expected */ }
     }

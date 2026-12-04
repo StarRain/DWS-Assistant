@@ -84,8 +84,8 @@ final class AssistantModel: ObservableObject {
 
     var hasActiveWork: Bool { cliTools.isChangingTools || personalRunning || startupTask != nil || loggingIn || loggingOut || !listeners.isEmpty || !replyTasks.isEmpty || !feedbackTasks.isEmpty }
     var needsSetup: Bool { !preview && (!config.setupCompleted || !dwsInstalled || !accountOK || storageFailure != nil) }
-    var dwsInstalled: Bool { detectedPaths["dws"].map { $0 != "未找到" } ?? false }
-    var installedEngines: [Engine] { Engine.installedCLIEngines.filter { detectedPaths[$0.rawValue].map { $0 != "未找到" } ?? false } }
+    var dwsInstalled: Bool { detectedPaths["dws"] != nil }
+    var installedEngines: [Engine] { Engine.installedCLIEngines.filter { detectedPaths[$0.rawValue] != nil } }
     var canCompleteSetup: Bool { !preview && !refreshing && !loggingIn && !loggingOut && storageFailure == nil && dwsInstalled && accountOK }
     var conversations: [Conversation] {
         guard let profile else { return [] }
@@ -123,8 +123,7 @@ final class AssistantModel: ObservableObject {
             guard instanceLock >= 0, flock(instanceLock, LOCK_EX | LOCK_NB) == 0 else { throw AssistantError.storage("同一数据目录已有一个面板在运行") }
             try AssistantPaths.migrateStoredNames(in: dataURL)
             self.store = store
-            config = try store.load("config.json", as: AssistantConfig.self) ?? AssistantConfig()
-            try Validation.configuration(config)
+            config = try store.loadConfiguration()
             ledger = try DeliveryLedger(store: store)
             imageCache = try ImageCache(directory: dataURL.appendingPathComponent("image-cache", isDirectory: true))
             activities = try store.load("activity.json", as: [Activity].self) ?? []
@@ -166,28 +165,29 @@ final class AssistantModel: ObservableObject {
 
     func report(_ error: Error) { notice = Redaction.clean(error.localizedDescription); log(notice!, level: "错误") }
     func detectExecutables() {
-        detectedPaths = Dictionary(uniqueKeysWithValues: Engine.installedCLIEngines.map {
-            ($0.rawValue, (try? Executables.resolve($0.executable, overrides: config.executablePaths)) ?? "未找到")
-        })
-        detectedPaths["dws"] = (try? Executables.resolve("dws", overrides: config.executablePaths)) ?? "未找到"
-        let detectionID = UUID(); engineDetectionID = detectionID
-        let bridge = nativeBridgePath(), overrides = config.executablePaths
-        guard !preview, FileManager.default.isExecutableFile(atPath: bridge) else { return }
-        Task { [weak self] in
-            let spec = CommandSpec(executable: bridge, arguments: ["--channels"], environment: Executables.environment(overrides: overrides), timeout: 5)
-            guard let result = try? await ProcessRunner.run(spec), result.status == 0,
-                  let rows = (try? JSONSerialization.jsonObject(with: Data(result.stdout.utf8))) as? [String: [String: Any]],
-                  let self, self.engineDetectionID == detectionID else { return }
-            for engine in Engine.installedCLIEngines where engine.usesBridge && overrides[engine.executable, default: ""].isEmpty {
-                guard let row = rows[engine.channel] else { continue }
-                self.detectedPaths[engine.rawValue] = row["installed"] as? Bool == true ? row["path"] as? String ?? "未找到" : "未找到"
+        let overrides = config.executablePaths
+        let dws = try? Executables.resolve("dws", overrides: overrides)
+        if detectedPaths["dws"] != dws { detectedPaths["dws"] = dws }
+        if preview {
+            for engine in Engine.installedCLIEngines {
+                detectedPaths[engine.rawValue] = try? Executables.resolve(engine.executable, overrides: overrides)
             }
+            return
+        }
+        let detectionID = UUID(); engineDetectionID = detectionID
+        let bridge = nativeBridgePath()
+        Task { [weak self] in
+            // Publish the same completed scan as Settings, including app-bundled channels.
+            var paths = await CLIToolService().detectPaths(overrides: overrides, bridge: bridge)
+            guard let self, self.engineDetectionID == detectionID else { return }
+            paths["dws"] = self.detectedPaths["dws"]
+            if self.detectedPaths != paths { self.detectedPaths = paths }
         }
     }
 
     func refreshDWSInstallation() {
         guard !preview else { return }
-        let path = (try? Executables.resolve("dws", overrides: config.executablePaths)) ?? "未找到"
+        let path = try? Executables.resolve("dws", overrides: config.executablePaths)
         guard detectedPaths["dws"] != path else { return }
         detectedPaths["dws"] = path
         // A newly installed or removed CLI changes whether login can be checked.
@@ -772,7 +772,7 @@ final class AssistantModel: ObservableObject {
                 guard self.personalRunning, self.epoch == generation, self.storageFailure == nil,
                       self.accountOK, self.profile?.id == c.profile,
                       self.config.conversations.first(where: { $0.id == id }) == c,
-                      job.reference.interaction?.configuration == (try CardInteraction.fingerprint(c)) else { throw AssistantError.cancelled }
+                      try job.reference.interaction?.matchesConfiguration(c) == true else { throw AssistantError.cancelled }
             }
             do {
                 try checkCurrent()
@@ -795,7 +795,7 @@ final class AssistantModel: ObservableObject {
                 try self.ledger?.mark(job.key, .generating)
                 self.replyStates[id] = "AI 生成中"
                 let start = Date()
-                let prompt = try job.prompt(context: c.agent.engine == .gemini ? self.context[id, default: []] : [])
+                let prompt = try job.prompt(context: c.agent.engine == .antigravity ? self.context[id, default: []] : [])
                 let spec = try self.agentCommand(for: c, prompt: prompt, conversationID: job.reference.interaction?.conversationID ?? "", reportProgress: true, senderID: job.verifiedOperatorID, accountSenderID: self.listenerIdentity?.senderID, cardSubmission: true)
                 let updates = CardProgressUpdates(reference: job.reference, config: self.config, checkCurrent: checkCurrent)
                 liveProgress = updates
@@ -941,7 +941,7 @@ final class AssistantModel: ObservableObject {
                 try checkCurrent()
                 self.replyStates[id] = "AI 生成中"
                 let generationStart = Date()
-                let prompt = EventRouting.prompt(event: event, context: c.agent.engine == .gemini ? self.context[id, default: []] : [], format: c.replyFormat, images: images)
+                let prompt = EventRouting.prompt(event: event, context: c.agent.engine == .antigravity ? self.context[id, default: []] : [], format: c.replyFormat, images: images)
                 let spec = try self.agentCommand(for: c, prompt: prompt, conversationID: event.conversationID, images: images, reportProgress: c.replyFormat == .aiCard, senderID: event.senderID, accountSenderID: currentSenderID)
                 if let reference = progressCard {
                     let updates = CardProgressUpdates(reference: reference, config: self.config, checkCurrent: checkCurrent)

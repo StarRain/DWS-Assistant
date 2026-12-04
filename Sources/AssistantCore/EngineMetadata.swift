@@ -67,16 +67,16 @@ public struct EngineDefaults: Equatable {
     public init(model: String = "", effort: String = "") { self.model = model; self.effort = effort }
     public static func read(engine: Engine, workdir: String, home: URL = FileManager.default.homeDirectoryForCurrentUser,
                             environment: [String: String] = ProcessInfo.processInfo.environment) -> EngineDefaults {
-        guard [.claude, .qoder, .gemini].contains(engine) else { return EngineDefaults() }
-        let folder = engine == .claude ? ".claude" : engine == .qoder ? ".qoder" : ".gemini"
-        let user = environment[engine == .claude ? "CLAUDE_CONFIG_DIR" : engine == .qoder ? "QODER_CONFIG_DIR" : "GEMINI_CLI_HOME"]
+        guard [.claude, .qoder].contains(engine) else { return EngineDefaults() }
+        let folder = engine == .claude ? ".claude" : ".qoder"
+        let user = environment[engine == .claude ? "CLAUDE_CONFIG_DIR" : "QODER_CONFIG_DIR"]
         let base = user.map { URL(fileURLWithPath: $0) } ?? home.appendingPathComponent(folder)
         var result = EngineDefaults()
         var files = [base.appendingPathComponent("settings.json")]
         if !workdir.isEmpty {
             let project = URL(fileURLWithPath: workdir).appendingPathComponent(folder)
             files.append(project.appendingPathComponent("settings.json"))
-            if engine != .gemini { files.append(project.appendingPathComponent("settings.local.json")) }
+            files.append(project.appendingPathComponent("settings.local.json"))
         }
         for file in files {
             guard let data = try? Data(contentsOf: file), data.count < 2_097_152,
@@ -92,14 +92,14 @@ public struct EngineDefaults: Equatable {
         if engine == .claude {
             if let model = environment["ANTHROPIC_MODEL"], !model.isEmpty { result.model = model }
             if let effort = environment["CLAUDE_CODE_EFFORT_LEVEL"], !effort.isEmpty { result.effort = effort }
-        } else if engine == .gemini, let model = environment["GEMINI_MODEL"], !model.isEmpty { result.model = model }
+        }
         return result
     }
 }
 
 public enum EngineMetadataReader {
     public static func read(engine: Engine, workdir: String, config: AssistantConfig, cacheDirectory: URL) async throws -> EngineMetadata {
-        if ![.codex, .claude, .qoder, .gemini].contains(engine) {
+        if ![.codex, .claude, .qoder, .antigravity].contains(engine) {
             var result = EngineMetadata()
             result.detail = engine == .custom ? "启动命令按 DWS 官方 agent-cmd 执行" : "使用 DWS 官方适配器；模型留空沿用渠道默认值"
             return result
@@ -158,7 +158,17 @@ public enum EngineMetadataReader {
                 }
             }
             result.detail = result.models.isEmpty ? "此版本未提供可解析的模型列表，可填写模型名称" : "已从 Qoder 读取模型列表"
-        } else { result.detail = "已读取 Gemini 本机模型配置；此引擎未提供模型列表查询" }
+        } else {
+            let response = try await ProcessRunner.run(CommandSpec(executable: executable, arguments: ["models"],
+                                                                    directory: workdir, environment: environment, timeout: 20)).checked()
+            result.models = response.stdout.split(whereSeparator: \.isNewline).compactMap { line in
+                let parts = line.split(separator: "\t", maxSplits: 1)
+                guard parts.count == 2 else { return nil }
+                let id = String(parts[0])
+                return EngineModelOption(id: id, name: String(parts[1]), resolvedModel: id, efforts: [], defaultEffort: "", isDefault: false)
+            }
+            result.detail = result.models.isEmpty ? "此版本未提供可解析的模型列表，可填写模型名称" : "已从 Antigravity 读取模型列表"
+        }
         return result
     }
 }

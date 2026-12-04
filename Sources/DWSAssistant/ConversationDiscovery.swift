@@ -83,6 +83,7 @@ struct ConversationDiscovery: AssistantLocalizedView {
               !model.conversations.contains(where: { $0.kind == kind && $0.stableID == item.id }) else { return }
         var value = Conversation(); value.kind = kind; value.profile = profile
         value.stableID = item.id; value.name = item.name
+        if let engine = model.installedEngines.first { value.agent.engine = engine }
         if kind == .contact { value.trigger = .all }
         draft = value
     }

@@ -9,7 +9,7 @@ final class ReplyExecutionTests: XCTestCase {
     }
 
     func testDirectEngineLimitAndAdapterWatchdogHaveDifferentCauses() async throws {
-        var settings = AgentSettings(); settings.timeout = 180; settings.engine = .gemini
+        var settings = AgentSettings(); settings.timeout = 180; settings.engine = .antigravity
         do {
             _ = try await ReplyExecution.agent(slowCommand, settings: settings)
             XCTFail("Expected the local process timer")
@@ -35,7 +35,7 @@ final class ReplyExecutionTests: XCTestCase {
     }
 
     func testCancellingExecutionDoesNotReportTimeout() async throws {
-        var settings = AgentSettings(); settings.engine = .gemini
+        var settings = AgentSettings(); settings.engine = .antigravity
         let task = Task { try await ReplyExecution.agent(CommandSpec(executable: "/bin/sleep", arguments: ["1"], timeout: 10), settings: settings) }
         task.cancel()
         do { _ = try await task.value; XCTFail("Expected cancellation") }

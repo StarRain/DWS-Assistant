@@ -8,10 +8,10 @@ enum ReplyExecution {
             if let progress { return try await progress.run(spec, approval: approval) }
             return try await EngineApprovalProcess.run(spec, approval: approval?.decide, didRespond: approval?.didRespond)
         } catch AssistantError.timedOut {
-            // Gemini runs directly under the configured timer. Other adapters
+            // Antigravity runs directly under the configured timer. Other adapters
             // report their own configured deadline and have a separate host
             // watchdog with a grace period for returning the final response.
-            if settings.engine == .gemini { throw ReplyTimeout.executionLimit(seconds: settings.timeout) }
+            if settings.engine == .antigravity { throw ReplyTimeout.executionLimit(seconds: settings.timeout) }
             throw ReplyTimeout.resultWait(seconds: Int(spec.timeout.rounded()))
         }
     }

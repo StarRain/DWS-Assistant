@@ -77,6 +77,34 @@ final class SetupTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: dir.appendingPathComponent("commands"), encoding: .utf8), "auth status --readonly --format json\n")
     }
 
+    func testReplyEngineListTracksInstallationsWithoutChangingSavedSettings() async throws {
+        let (model, dir) = try fixture(installed: true)
+        var chat = Conversation()
+        chat.profile = "corp:user"; chat.stableID = "cid-test"
+        chat.agent.engine = .claude; chat.agent.model = "saved-model"
+        var config = model.config
+        config.conversations = [chat]
+        try model.persist(config)
+        XCTAssertTrue(model.installedEngines.isEmpty)
+
+        let claude = dir.appendingPathComponent("claude")
+        let agy = dir.appendingPathComponent("agy")
+        for tool in [claude, agy] {
+            try FileManager.default.createSymbolicLink(at: tool, withDestinationURL: URL(fileURLWithPath: "/bin/sh"))
+        }
+        model.detectExecutables()
+        for _ in 0..<100 where model.installedEngines != [.claude, .antigravity] { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(model.installedEngines, [.claude, .antigravity])
+
+        try FileManager.default.removeItem(at: claude)
+        model.detectExecutables()
+        for _ in 0..<100 where model.installedEngines != [.antigravity] { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(model.installedEngines, [.antigravity])
+        XCTAssertEqual(model.config.conversations.first?.agent, chat.agent)
+        let saved = try JSONStore(directory: model.dataURL).load("config.json", as: AssistantConfig.self)
+        XCTAssertEqual(saved?.conversations.first?.agent, chat.agent)
+    }
+
     func testLoginAutomaticallyRechecksAndFinishingOnlyPersistsSetup() async throws {
         let (model, dir) = try fixture(installed: true)
         await model.refreshAccounts()

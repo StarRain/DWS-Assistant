@@ -35,11 +35,11 @@ final class DirectorySettingsTests: XCTestCase {
         XCTAssertEqual(payload["authorized_directories"] as? [String], [], "The internal fallback workspace is not a user authorization")
         XCTAssertFalse(payload["full_permission"] as? Bool ?? true)
         XCTAssertTrue(settings.authorizedDirectories.isEmpty)
-        settings.engine = .gemini
-        var config = AssistantConfig(); config.executablePaths["gemini"] = "/bin/echo"
-        let gemini = try Commands.officialAgent(settings, prompt: "test", route: "route", bridgePath: "/bin/echo", stateDirectory: root.path, config: config)
-        XCTAssertEqual(gemini.directory, spec.directory)
-        XCTAssertFalse(gemini.arguments.contains("--include-directories"))
+        settings.engine = .antigravity
+        var config = AssistantConfig(); config.executablePaths["agy"] = "/bin/echo"
+        let agy = try Commands.officialAgent(settings, prompt: "test", route: "route", bridgePath: "/bin/echo", stateDirectory: root.path, config: config)
+        XCTAssertEqual(agy.directory, spec.directory)
+        XCTAssertFalse(agy.arguments.contains("--add-dir"))
     }
 
     func testAuthorizedProjectsReachAdapterWithoutEnablingWrites() throws {

@@ -41,7 +41,7 @@ final class CLIToolsModel: ObservableObject {
         // Missing tools also need a version before the user chooses to install.
         // Shared channels query the same installation or package only once.
         let groups = Dictionary(grouping: CLITool.all.filter { checkUpdates || installations[$0.id] == nil }, by: {
-            installations[$0.id].map { "installed:" + $0.path } ?? "available:" + $0.npmPackage
+            installations[$0.id].map { "installed:" + $0.path } ?? "available:" + ($0.npmPackage ?? $0.id)
         })
         await withTaskGroup(of: ([String], Result<CLIUpdateCheck, Error>).self) { group in
             for tools in groups.values {
@@ -130,9 +130,9 @@ final class CLIToolsModel: ObservableObject {
 
     func loadPreview(paths: [String: String]) {
         guard detectedAt == nil else { return }
-        let versions = ["dws": "1.0.66", "codex": "0.169.0", "claude": "2.1.263", "qoder": "1.1.45", "qoderwork": "1.1.45", "opencode": "1.18.29", "gemini": "0.58.0"]
+        let versions = ["dws": "1.0.66", "codex": "0.169.0", "claude": "2.1.263", "qoder": "1.1.45", "qoderwork": "1.1.45", "opencode": "1.18.29", "antigravity": "1.4.5"]
         installations = Dictionary(uniqueKeysWithValues: CLITool.all.compactMap { tool in
-            guard let path = paths[tool.id], path != "未找到" else { return nil }
+            guard let path = paths[tool.id] else { return nil }
             return (tool.id, CLIInstallation(path: path, version: versions[tool.id].flatMap(CLIVersion.init), source: .identify(tool: tool, path: path)))
         })
         detectedAt = Date()

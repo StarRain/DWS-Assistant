@@ -31,18 +31,25 @@ struct AgentFields: AssistantLocalizedView {
     }
 
     var body: some View {
+        let installed = model.installedEngines
+        let engineAvailable = value.engine == .custom || installed.contains(value.engine)
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 12) {
                 Text(l("AI 回复设置")).font(.headline)
                 Spacer(minLength: 8)
                 HStack(spacing: 6) {
-                    Text(diagnostic(metadataError ?? metadata.detail.nonempty ?? l("正在读取引擎模型…")))
-                        .lineLimit(1).truncationMode(.tail)
-                        .help(diagnostic(metadataError ?? metadata.detail))
+                    if engineAvailable {
+                        Text(diagnostic(metadataError ?? metadata.detail.nonempty ?? l("正在读取引擎模型…")))
+                            .lineLimit(1).truncationMode(.tail)
+                            .help(diagnostic(metadataError ?? metadata.detail))
+                    }
                     ZStack {
-                        Button { refresh += 1 } label: { Image(systemName: "arrow.clockwise").frame(width: 20, height: 20) }
+                        Button {
+                            model.detectExecutables()
+                            refresh += 1
+                        } label: { Image(systemName: "arrow.clockwise").frame(width: 20, height: 20) }
                             .buttonStyle(.plain).foregroundStyle(AssistantTheme.accent)
-                            .help(l("刷新模型与强度")).disabled(loading).opacity(loading ? 0 : 1)
+                            .help(l("重新检测引擎并刷新模型与强度")).disabled(loading).opacity(loading ? 0 : 1)
                         if loading { ProgressView().controlSize(.mini).accessibilityLabel(l("正在刷新模型与强度")) }
                     }.frame(width: 20, height: 20)
                 }.font(.caption).foregroundStyle(AssistantTheme.muted)
@@ -50,15 +57,33 @@ struct AgentFields: AssistantLocalizedView {
             ConfigurationGroup {
                 ConfigurationRow(divided: false) {
                     LabeledContent(l("AI 引擎")) {
-                        Picker(l("AI 引擎"), selection: $value.engine) { ForEach(Engine.allCases) { Text(tr($0.title)).tag($0) } }.configurationPicker()
+                        Picker(l("AI 引擎"), selection: $value.engine) {
+                            if !engineAvailable {
+                                Text(l("请选择引擎")).tag(value.engine).disabled(true)
+                            }
+                            ForEach(installed) { engine in
+                                Text(tr(engine.title)).tag(engine)
+                            }
+                            if !installed.isEmpty { Divider() }
+                            Text(tr(Engine.custom.title)).tag(Engine.custom)
+                        }.configurationPicker()
                     }
                     .onChange(of: value.engine) { _, _ in
                         value.model = ""; value.reasoningEffort = .inherit; customModel = false; metadata = EngineMetadata()
                         if !ExecutionPermission.options(for: value.engine).contains(value.permission) { value.permission = .restricted }
                     }
-                    .task(id: "\(value.engine.rawValue)|\(value.workdir)|\(refresh)") { await loadMetadata() }
-                    if value.engine != .custom && model.detectedPaths[value.engine.rawValue] == "未找到" {
-                        Text(l("未检测到 \(value.engine.title)，请先安装并完成登录。"))
+                    .task(id: "\(model.engineMetadataKey(value))|\(engineAvailable)|\(refresh)") {
+                        if engineAvailable {
+                            await loadMetadata()
+                        } else {
+                            metadata = EngineMetadata()
+                            metadataKey = nil
+                            metadataError = nil
+                            loading = false
+                        }
+                    }
+                    if !engineAvailable {
+                        Text(l("未检测到 \(value.engine.title)。可选择其他引擎，或在设置中安装。"))
                             .font(.caption).foregroundStyle(AssistantTheme.muted)
                     }
                 }

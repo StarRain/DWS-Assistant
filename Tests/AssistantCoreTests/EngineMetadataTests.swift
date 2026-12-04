@@ -13,7 +13,7 @@ final class EngineMetadataTests: XCTestCase {
         settings = AgentSettings(); settings.engine = .claude; settings.model = "sonnet"
         let claude = EngineMetadata.claude(models: [["value": "sonnet", "resolvedModel": "sonnet-resolved"]], defaults: EngineDefaults(effort: "high"))
         XCTAssertEqual(claude.effectiveDefaults(for: settings), EngineDefaults(model: "sonnet-resolved", effort: "high"))
-        settings = AgentSettings(); settings.engine = .gemini
+        settings = AgentSettings(); settings.engine = .antigravity
         XCTAssertEqual(EngineMetadata().effectiveDefaults(for: settings), EngineDefaults())
     }
     private func temporaryDirectory() throws -> URL {
@@ -113,10 +113,10 @@ final class EngineMetadataTests: XCTestCase {
         let b = try JSONSerialization.jsonObject(with: Data(changed.stdin!.utf8)) as! [String: Any]
         XCTAssertEqual(a["scope_id"] as? String, b["scope_id"] as? String)
         XCTAssertEqual(b["additional_directories"] as? [String], [extra.path])
-        settings.engine = .gemini
-        var config = AssistantConfig(); config.executablePaths["gemini"] = "/bin/echo"
-        let command = try Commands.geminiCLI(settings, prompt: "test", config: config)
-        XCTAssertEqual(Array(command.arguments.suffix(2)), ["--include-directories", extra.path])
+        settings.engine = .antigravity
+        var config = AssistantConfig(); config.executablePaths["agy"] = "/bin/echo"
+        let command = try Commands.antigravityCLI(settings, prompt: "test", config: config)
+        XCTAssertEqual(Array(command.arguments.suffix(2)), ["--add-dir", extra.path])
         settings.additionalDirectories.append("relative/path")
         XCTAssertThrowsError(try Validation.agent(settings))
     }

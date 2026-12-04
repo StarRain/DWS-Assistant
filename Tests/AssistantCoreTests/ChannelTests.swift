@@ -2,6 +2,22 @@ import XCTest
 @testable import AssistantCore
 
 final class ChannelTests: XCTestCase {
+    func testAntigravityReadsOnlyItsTerminalRecordAndRejectsPartialResults() throws {
+        var settings = AgentSettings(); settings.engine = .antigravity; settings.workdir = "/private/tmp"
+        var config = AssistantConfig(); config.executablePaths["agy"] = "/bin/echo"
+        let command = try Commands.antigravityCLI(settings, prompt: "hello", config: config)
+        let select = try XCTUnwrap(command.stdoutRecord)
+        XCTAssertNil(select(Data(#"{"event":"assistant","message":{"content":"partial"}}"#.utf8)))
+        let record = try XCTUnwrap(select(Data(#"{"event":"result","result":{"status":"SUCCESS","response":"final"}}"#.utf8)))
+        var result = CommandResult(status: 0, stdout: String(decoding: record, as: UTF8.self), stderr: "")
+        XCTAssertEqual(try Commands.finalAnswer(result, engine: .antigravity), "final")
+        result.stderr = #"AGY_ERROR: {"status":"DEADLINE_EXCEEDED","reason":"print_timeout"}"#
+        XCTAssertThrowsError(try Commands.finalAnswer(result, engine: .antigravity, executionTimeout: 60)) {
+            XCTAssertTrue($0 is ReplyTimeout)
+        }
+        result = CommandResult(status: 0, stdout: #"{"status":"WAITING","response":"partial"}"#, stderr: "")
+        XCTAssertThrowsError(try Commands.finalAnswer(result, engine: .antigravity))
+    }
     private func payload(_ settings: AgentSettings) throws -> [String: Any] {
         let command = try Commands.officialAgent(settings, prompt: "hello", route: "corp:user|group|chat", bridgePath: "/bin/echo", stateDirectory: "/tmp/channel-tests", config: AssistantConfig())
         XCTAssertTrue(command.arguments.isEmpty, "Only the official bridge interprets the launch command")
@@ -9,7 +25,7 @@ final class ChannelTests: XCTestCase {
     }
 
     func testChannelsMapToOfficialNamesAndCustomIsNotAnInstalledCLI() {
-        XCTAssertEqual(Set(Engine.allCases.map(\.channel)), Set(["codex", "claudecode", "qoder", "qoderwork", "opencode", "workbuddy", "codebuddy", "gemini", "pi", "custom"]))
+        XCTAssertEqual(Set(Engine.allCases.map(\.channel)), Set(["codex", "claudecode", "qoder", "qoderwork", "opencode", "workbuddy", "codebuddy", "antigravity", "pi", "custom"]))
         XCTAssertFalse(Engine.installedCLIEngines.contains(.custom))
         XCTAssertEqual(Engine.qoderwork.executable, "qodercli")
         XCTAssertEqual(Engine.workbuddy.executable, "codebuddy")

@@ -1,19 +1,29 @@
 import Foundation
 
 public enum Engine: String, Codable, CaseIterable, Identifiable {
-    case codex, claude, qoder, qoderwork, opencode, workbuddy, codebuddy, gemini, pi, custom
+    case codex, claude, qoder, qoderwork, opencode, workbuddy, codebuddy, antigravity, pi, custom
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let name = try container.decode(String.self)
+        if name == "gemini" { self = .antigravity; return }
+        guard let engine = Self(rawValue: name) else {
+            throw DecodingError.dataCorruptedError(in: container, debugDescription: "Unknown engine: " + name)
+        }
+        self = engine
+    }
     public var id: String { rawValue }
     public var title: String {
         switch self {
         case .codex: return "Codex"; case .claude: return "Claude Code"
         case .qoder: return "Qoder"; case .qoderwork: return "QoderWork"
         case .opencode: return "OpenCode"; case .workbuddy: return "WorkBuddy"
-        case .codebuddy: return "CodeBuddy"; case .gemini: return "Gemini"
+        case .codebuddy: return "CodeBuddy"; case .antigravity: return "Antigravity"
         case .pi: return "Pi"; case .custom: return "自定义 Agent"
         }
     }
     public var executable: String {
         switch self {
+        case .antigravity: return "agy"
         case .claude: return "claude"
         case .qoder, .qoderwork: return "qodercli"
         case .workbuddy, .codebuddy: return "codebuddy"
@@ -23,9 +33,9 @@ public enum Engine: String, Codable, CaseIterable, Identifiable {
     public var channel: String { self == .claude ? "claudecode" : rawValue }
     public static var installedCLIEngines: [Engine] { allCases.filter { $0 != .custom } }
     public static var executableNames: [String] { Array(Set(installedCLIEngines.map(\.executable))).sorted() }
-    public var usesBridge: Bool { self != .gemini }
+    public var usesBridge: Bool { self != .antigravity }
     public var supportsReasoning: Bool { [.codex, .claude, .qoder, .qoderwork].contains(self) }
-    public var supportsAdditionalDirectories: Bool { [.codex, .claude, .qoder, .qoderwork, .gemini].contains(self) }
+    public var supportsAdditionalDirectories: Bool { [.codex, .claude, .qoder, .qoderwork, .antigravity].contains(self) }
 }
 
 public enum ExecutionPermission: String, Codable, CaseIterable, Identifiable {
@@ -46,7 +56,7 @@ public enum ExecutionPermission: String, Codable, CaseIterable, Identifiable {
     }
     public func title(for engine: Engine) -> String {
         if engine == .codex { return title }
-        if engine == .gemini { return self == .restricted ? "计划模式（只读）" : "自动执行（YOLO）" }
+        if engine == .antigravity { return self == .restricted ? "计划模式" : "跳过权限询问" }
         if engine == .qoder || engine == .qoderwork || engine == .pi { return self == .restricted ? "禁用工具" : "自动执行（引擎原生）" }
         if [.claude, .workbuddy, .codebuddy].contains(engine) { return self == .restricted ? "引擎默认权限" : "跳过权限询问" }
         return self == .restricted ? "引擎默认权限" : "自动执行（引擎原生）"
@@ -243,6 +253,7 @@ public struct AssistantConfig: Codable, Equatable {
         schemaVersion = try values.decode(Int.self, forKey: .schemaVersion)
         conversations = try values.decode([Conversation].self, forKey: .conversations)
         executablePaths = try values.decode([String: String].self, forKey: .executablePaths)
+        executablePaths.removeValue(forKey: "gemini")
         appearance = try values.decodeIfPresent(AppAppearance.self, forKey: .appearance) ?? .system
         language = try values.decodeIfPresent(AppLanguage.self, forKey: .language) ?? .simplifiedChinese
         // Existing configured workspaces should not be forced through onboarding.
@@ -313,7 +324,6 @@ public enum Validation {
         guard value.authorizedDirectories.count <= 32 else { throw AssistantError.invalid("最多添加 32 个授权目录") }
         for path in value.authorizedDirectories {
             guard path.hasPrefix("/"), !path.contains("\n"), !path.contains("\r"), FileManager.default.fileExists(atPath: path, isDirectory: &directory), directory.boolValue else { throw AssistantError.invalid("授权目录必须是已存在的绝对目录") }
-            if value.engine == .gemini && path.contains(",") { throw AssistantError.invalid("Gemini 不支持路径中含逗号的授权目录") }
         }
         guard (10...900).contains(value.timeout) else { throw AssistantError.invalid("执行超时须在 10–900 秒之间") }
         guard !value.model.contains("\n") else { throw AssistantError.invalid("模型名称不能包含换行") }

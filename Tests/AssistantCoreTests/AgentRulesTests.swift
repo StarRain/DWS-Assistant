@@ -2,6 +2,12 @@ import XCTest
 @testable import AssistantCore
 
 final class AgentRulesTests: XCTestCase {
+    private func antigravityPrompt(_ command: CommandSpec) throws -> String {
+        let data = Data(try XCTUnwrap(command.stdin).utf8)
+        let event = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        return try XCTUnwrap((event["message"] as? [String: String])?["content"])
+    }
+
     func testClonedRulesKeepSettingsAndHaveIndependentIdentities() throws {
         let source = [AgentRule(name: "回复风格", content: "先给结论，再说明。"),
                       AgentRule(name: "项目打包", content: "按已授权的项目脚本构建。", enabled: false)]
@@ -63,13 +69,14 @@ final class AgentRulesTests: XCTestCase {
             let encoded = try AgentRules.encodedInstructions(settings.rules)
             let decoded = try JSONDecoder().decode([AgentRules.Instruction].self, from: Data(encoded.utf8))
             XCTAssertEqual(decoded.map(\.content), Array(settings.rules.prefix(3)).map(\.content))
-            if engine == .gemini {
-                var config = AssistantConfig(); config.executablePaths["gemini"] = "/bin/echo"
+            if engine == .antigravity {
+                var config = AssistantConfig(); config.executablePaths["agy"] = "/bin/echo"
                 let command = try Commands.officialAgent(settings, prompt: "本轮聊天", route: "a", bridgePath: "/bin/echo", stateDirectory: directory.path, config: config)
-                XCTAssertTrue(command.stdin?.contains(encoded) == true)
-                XCTAssertTrue(command.stdin?.contains(AgentRules.applicationPolicy) == true)
-                XCTAssertFalse(command.stdin?.contains("disabled-sentinel") == true)
-                XCTAssertTrue(command.arguments.contains("plan")); XCTAssertFalse(command.arguments.contains("yolo"))
+                let prompt = try antigravityPrompt(command)
+                XCTAssertTrue(prompt.contains(encoded))
+                XCTAssertTrue(prompt.contains(AgentRules.applicationPolicy))
+                XCTAssertFalse(prompt.contains("disabled-sentinel"))
+                XCTAssertTrue(command.arguments.contains("plan")); XCTAssertFalse(command.arguments.contains("--dangerously-skip-permissions"))
                 XCTAssertFalse(command.arguments.joined().contains("build.sh"), "Rules must never become host command arguments")
                 XCTAssertEqual(command.directory, directory.path)
             } else {
@@ -130,13 +137,13 @@ final class AgentRulesTests: XCTestCase {
                 if engine == .custom { settings.agentCommand = "/bin/echo" }
                 settings.authorizedDirectories = [directory.path]
                 settings.rules = [AgentRule(name: "打包", content: "调用 scripts/publish.sh，提供帮助中的打包、上传、通知选项。")]
-                var config = AssistantConfig(); config.executablePaths["gemini"] = "/bin/echo"
+                var config = AssistantConfig(); config.executablePaths["agy"] = "/bin/echo"
                 let command = try Commands.officialAgent(settings, prompt: prompt, route: "script-test", bridgePath: "/bin/echo", stateDirectory: directory.path, config: config)
                 let input = try XCTUnwrap(command.stdin)
                 let text: String
-                if engine == .gemini {
-                    text = input
-                    XCTAssertTrue(command.arguments.contains(permission == .full ? "yolo" : "plan"))
+                if engine == .antigravity {
+                    text = try antigravityPrompt(command)
+                    XCTAssertTrue(command.arguments.contains(permission == .full ? "--dangerously-skip-permissions" : "plan"))
                 } else {
                     let request = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(input.utf8)) as? [String: Any])
                     text = try XCTUnwrap(request["text"] as? String)

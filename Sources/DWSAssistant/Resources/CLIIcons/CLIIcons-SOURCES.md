@@ -17,7 +17,7 @@ Retrieved on 2026-11-16:
 | OpenCode | [Official light mark](https://opencode.ai/brand/files/opencode-logo-light.svg), [official dark mark](https://opencode.ai/brand/files/opencode-logo-dark.svg) | Original variants selected by application appearance |
 | WorkBuddy | [Official website icon](https://assets.workbuddy.cn/web/workbuddy/8e036eb06f87c6b08437546b3cbd58e60af45b10/assets/logo.svg) | Unchanged |
 | CodeBuddy | [Official website icon](https://download.codebuddy.cn/web/website/46f66813590b297a89220cdb11f02726dfcc3e26/assets/logo.svg) | Unchanged |
-| Gemini | [LobeHub Icons 1.102.0](https://unpkg.com/@lobehub/icons-static-svg@1.102.0/icons/gemini-color.svg) | Set intrinsic dimensions to 24 and expand path separators for native SVG compatibility; original geometry and colors retained; MIT license included |
+| Antigravity | [LobeHub Icons 1.102.0](https://unpkg.com/@lobehub/icons-static-svg@1.102.0/icons/antigravity-color.svg) | Set intrinsic dimensions to 24; original geometry and colors retained; MIT license included |
 | Pi | [Official Pi favicon](https://pi.dev/favicon.svg) | Original paths, displayed as a template matching the appearance |
 
 LobeHub and Ant Design license notices are included alongside these assets.
