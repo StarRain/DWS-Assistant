@@ -9,6 +9,26 @@ struct Activity: Codable, Identifiable {
     var date = Date()
     var level: String
     var message: String
+    var receivedContent: String?
+    var imageSource: ActivityImageSource?
+
+    func displayBlocks(in locale: Locale, fontSize: CGFloat = 12) -> [ActivityMarkdown.Block] {
+        let localizer = UILocalizer(locale: locale)
+        let header = ActivityMarkdown.Block(text: AttributedString(localizer.diagnostic(message)))
+        guard let receivedContent else { return [header] }
+        if ActivityImageSource.isImagePlaceholder(receivedContent) {
+            let label = localizer.label(imageSource == nil ? "[图片消息] · 旧日志缺少原消息 ID" : "[图片消息]")
+            return [header, .init(text: AttributedString(label))]
+        }
+        if receivedContent.allSatisfy(\.isWhitespace) {
+            return [header, .init(text: AttributedString(localizer.label("[无文本内容]")))]
+        }
+        return [header] + ActivityMarkdown.blocks(receivedContent, fontSize: fontSize)
+    }
+
+    func displayText(in locale: Locale) -> String {
+        String(ActivityMarkdown.joined(displayBlocks(in: locale)).characters)
+    }
 }
 
 private struct PendingReply {
@@ -60,6 +80,7 @@ final class AssistantModel: ObservableObject {
     var store: JSONStore?
     private var ledger: DeliveryLedger?
     private var imageCache: ImageCache?
+    private lazy var activityImageLoader = ActivityImageLoader(directory: dataURL.appendingPathComponent("activity-image-cache", isDirectory: true))
     private var startupTask: Task<Void, Never>?
     private var listenerIdentity: (profile: String, senderID: String)?
     private var listeners: [String: ProcessJob] = [:]
@@ -156,11 +177,21 @@ final class AssistantModel: ObservableObject {
         Task { [weak self] in await self?.refreshAccounts() }
     }
 
-    func log(_ message: String, level: String = "信息") {
-        activities.insert(Activity(level: level, message: Redaction.clean(message)), at: 0)
+    func log(_ message: String, level: String = "信息", receivedContent: String? = nil, imageSource: ActivityImageSource? = nil) {
+        // IMEvent already bounds the body. Keep its full text after masking credentials.
+        let body = receivedContent.map { Redaction.clean($0, limit: .max) }
+        activities.insert(Activity(level: level, message: Redaction.clean(message), receivedContent: body, imageSource: imageSource), at: 0)
         if activities.count > 500 { activities.removeLast(activities.count - 500) }
         do { try store?.save(activities, to: "activity.json") }
         catch { storageFailure = "日志无法保存：\(error.localizedDescription)"; stopPersonal() }
+    }
+
+    func activityImages(for source: ActivityImageSource, retry: Bool = false) async throws -> ActivityImageResult {
+        guard !preview else { return .unavailable }
+        return try await activityImageLoader.load(source, config: config, retry: retry) { [weak self] in
+            guard let self else { return false }
+            return self.accountOK && !self.loggingOut && self.storageFailure == nil && self.profile?.id == source.profile
+        }
     }
 
     func report(_ error: Error) { notice = Redaction.clean(error.localizedDescription); log(notice!, level: "错误") }
@@ -662,7 +693,10 @@ final class AssistantModel: ObservableObject {
         for c in config.conversations where !conversationBusy.contains(c.id) && EventRouting.matches(event, profile: profile, conversation: c) {
             if event.senderID == identity.senderID, ledger?.isReplyEcho(event, conversation: c) == true { continue }
             let key = DeliveryLedger.key(identity: "personal", profile: profile, target: c.stableID, messageID: event.messageID)
-            if receivedKeys.insert(key).inserted { receivedCount += 1; log("「\(c.title)」收到新消息") }
+            if receivedKeys.insert(key).inserted {
+                receivedCount += 1
+                log("「\(c.title)」收到新消息", receivedContent: event.content, imageSource: ActivityImageSource(event: event, profile: profile))
+            }
             if receivedKeys.count > 10_000 { receivedKeys.removeAll(keepingCapacity: true) }
             guard EventRouting.shouldReply(event, profile: profile, conversation: c, currentSenderID: identity.senderID) else { continue }
             guard replyQueues[c.id, default: []].count < 3 else { log("「\(c.title)」回复队列已满，本条未安排回复", level: "提示"); continue }
@@ -923,9 +957,8 @@ final class AssistantModel: ObservableObject {
                     let lease = try cache.reserve(count: resources.count); imageLease = lease
                     for (index, resource) in resources.enumerated() {
                         try Task.checkCancellation()
-                        let download = try await ReplyExecution.command(Commands.downloadImage(resource, profile: c.profile, directory: lease.directory, index: index, config: self.config), timeout: ReplyTimeout.imageRead)
-                        guard download.status == 0 else { throw AssistantError.command("图片下载失败或超过 8 MB 限制") }
-                        images.append(try cache.image(from: download, resource: resource, index: index, lease: lease))
+                        images.append(try await ReplyExecution.downloadImage(resource, profile: c.profile, config: self.config,
+                                                                             cache: cache, lease: lease, index: index))
                     }
                     if let reference = progressCard {
                         try checkCurrent()

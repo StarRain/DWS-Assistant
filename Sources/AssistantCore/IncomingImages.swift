@@ -19,6 +19,9 @@ public enum IncomingImageError: LocalizedError, Equatable {
 
 public enum IncomingImages {
     public static func resources(_ result: CommandResult, event: IMEvent) throws -> [ImageResource] {
+        try resources(result, messageIDs: event.imageMessageIDs, conversationID: event.conversationID)
+    }
+    public static func resources(_ result: CommandResult, messageIDs: [String], conversationID: String) throws -> [ImageResource] {
         // DWS emits PAT denials as JSON on stderr, sometimes alongside
         // diagnostic lines. Do not repeat its generic administrator hint:
         // a denied command may have no user-accessible permission switch.
@@ -34,10 +37,10 @@ public enum IncomingImages {
         guard data["messagesComplete"] as? Bool != false, let rows = data["messages"] as? [[String: Any]] else {
             throw AssistantError.command("图片消息详情读取失败")
         }
-        let requested = Set(event.imageMessageIDs)
+        let requested = Set(messageIDs)
         var resources: [ImageResource] = []
         for row in rows where requested.contains(JSONOutput.string(row, "messageId")) {
-            guard JSONOutput.string(row, "conversationId") == event.conversationID else { throw AssistantError.invalid("图片消息与当前会话不一致") }
+            guard JSONOutput.string(row, "conversationId") == conversationID else { throw AssistantError.invalid("图片消息与当前会话不一致") }
             let imageMessage = ["image", "picture"].contains(JSONOutput.string(row, "messageType").lowercased())
             let imageText = IMEvent.mayContainImage(JSONOutput.string(row, "text"))
             for ref in row["resourceRefs"] as? [[String: Any]] ?? [] {
@@ -50,9 +53,9 @@ public enum IncomingImages {
                 let type = JSONOutput.string(ref, "resourceIdType", "type"), id = JSONOutput.string(ref, "resourceId")
                 guard ["mediaId", "fileId"].contains(type) else { continue }
                 let messageID = JSONOutput.string(args, "message-id").nonempty ?? JSONOutput.string(row, "messageId")
-                let conversationID = JSONOutput.string(args, "open-conversation-id").nonempty ?? event.conversationID
+                let resourceConversationID = JSONOutput.string(args, "open-conversation-id").nonempty ?? conversationID
                 // Do not follow resources belonging to another forwarded chat.
-                guard requested.contains(messageID), conversationID == event.conversationID else { continue }
+                guard requested.contains(messageID), resourceConversationID == conversationID else { continue }
                 try Validation.stableID(id, name: "图片资源 ID")
                 let resource = ImageResource(type: type, id: id, messageID: messageID, conversationID: conversationID)
                 if !resources.contains(resource) { resources.append(resource) }
@@ -112,7 +115,7 @@ public struct ImageCacheLease {
         reservations.removeValue(forKey: lease.id)
     }
 
-    public func image(from result: CommandResult, resource: ImageResource, index: Int, lease: ImageCacheLease) throws -> String {
+    public func image(from result: CommandResult, resource: ImageResource, index: Int, lease: ImageCacheLease, maxPixelSize: Int = 2048) throws -> String {
         guard reservations[lease.id] != nil, (0..<lease.count).contains(index) else { throw AssistantError.storage("图片缓存已失效") }
         let row = JSONOutput.payload(try JSONOutput.object(result))
         guard JSONOutput.string(row, "resourceId") == resource.id else { throw AssistantError.invalid("图片下载结果与请求不一致") }
@@ -132,7 +135,7 @@ public struct ImageCacheLease {
               let height = properties[kCGImagePropertyPixelHeight] as? NSNumber,
               width.doubleValue > 0, height.doubleValue > 0, width.doubleValue * height.doubleValue <= 40_000_000,
               let image = CGImageSourceCreateThumbnailAtIndex(imageSource, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true,
-                kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceThumbnailMaxPixelSize: 2048] as CFDictionary) else {
+                kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceThumbnailMaxPixelSize: min(2048, max(1, maxPixelSize))] as CFDictionary) else {
             throw AssistantError.invalid("图片无法解码或尺寸过大，未交给 AI")
         }
         let encoded = NSMutableData()

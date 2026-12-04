@@ -38,6 +38,29 @@ final class LocalizationTests: XCTestCase {
         XCTAssertEqual(english.diagnostic("请填写「用户规则」的规则内容"), "Enter content for “用户规则”")
     }
 
+    func testReceivedActivityFormatsItsBodyWithoutTranslatingItAndReadsLegacyLogs() throws {
+        let legacy = Data(#"{"id":"00000000-0000-0000-0000-000000000001","date":0,"level":"信息","message":"「测试群」收到新消息"}"#.utf8)
+        var entry = try JSONDecoder().decode(Activity.self, from: legacy)
+        let englishHeader = "“测试群”: new message received"
+        XCTAssertEqual(entry.displayText(in: english.locale), englishHeader)
+
+        let body = "暂无日志\n  {0} **原文**"
+        entry.receivedContent = body
+        let visibleBody = "暂无日志\n  {0} 原文"
+        XCTAssertEqual(entry.displayText(in: chinese.locale), entry.message + "\n" + visibleBody)
+        XCTAssertEqual(entry.displayText(in: english.locale), englishHeader + "\n" + visibleBody)
+        XCTAssertEqual(entry.receivedContent, body)
+
+        entry.receivedContent = " \n"
+        XCTAssertEqual(entry.displayText(in: english.locale), englishHeader + "\n[No text content]")
+
+        let imageMarker = "[图片消息](mediaId=$test) 注意：如需下载使用dws chat message download-media命令下载"
+        entry.receivedContent = imageMarker
+        XCTAssertEqual(entry.displayText(in: english.locale), englishHeader + "\n[Image] · Older entry has no message ID")
+        entry.receivedContent = "说明文字 " + imageMarker
+        XCTAssertEqual(entry.displayText(in: chinese.locale), entry.message + "\n说明文字 " + imageMarker)
+    }
+
     func testTimeoutDiagnosticsTranslateCauseAndKeepNameAndLimit() {
         let title = "My chat {1}"
         let reasons: [ReplyTimeout] = [.executionLimit(seconds: 180), .engineReported(engine: .codex),

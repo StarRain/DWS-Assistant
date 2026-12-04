@@ -1,5 +1,6 @@
 import XCTest
 import Darwin
+import AppKit
 @testable import AssistantCore
 @testable import DWSAssistant
 
@@ -862,6 +863,65 @@ final class RuntimeTests: XCTestCase {
         return (model, dir)
     }
 
+    func testListenOnlyLogPreviewsTheVerifiedImageAndReusesIt() async throws {
+        let (model, dir) = try imageFixture()
+        var config = model.config
+        config.conversations[0].autoReply = false
+        try model.persist(config)
+        let picture = NSImage(size: NSSize(width: 800, height: 400), flipped: false) { rect in
+            NSColor.systemGreen.setFill()
+            rect.fill()
+            return true
+        }
+        let bitmap = try XCTUnwrap(picture.tiffRepresentation.flatMap(NSBitmapImageRep.init(data:)))
+        try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: dir.appendingPathComponent("image.png"))
+        let placeholder = "[图片消息](mediaId=text-only-id) 注意：如需下载使用dws chat message download-media命令下载"
+        try writeEvents([("group", "m1", "sender", placeholder)], to: dir.appendingPathComponent("events.ndjson"))
+        model.startPersonal()
+        for _ in 0..<100 where model.receivedCount == 0 { try await Task.sleep(for: .milliseconds(20)) }
+        _ = await model.stopAll()
+
+        let entries = try XCTUnwrap(model.store?.load("activity.json", as: [Activity].self))
+        let entry = try XCTUnwrap(entries.first { $0.imageSource != nil })
+        let source = try XCTUnwrap(entry.imageSource)
+        XCTAssertEqual(source.profile, "corp:user")
+        XCTAssertEqual(source.conversationID, "cid-test")
+        XCTAssertEqual(source.messageID, "m1")
+        XCTAssertTrue(entry.displayText(in: Locale(identifier: "zh-Hans")).hasSuffix("\n[图片消息]"))
+        XCTAssertEqual(count("downloads", in: dir), 0)
+
+        guard case let .thumbnails(images) = try await model.activityImages(for: source) else { return XCTFail("Missing thumbnail") }
+        XCTAssertEqual(images.count, 1)
+        let thumbnail = try XCTUnwrap(images.first?.cgImage(forProposedRect: nil, context: nil, hints: nil))
+        XCTAssertEqual(thumbnail.width, 384)
+        XCTAssertEqual(thumbnail.height, 192)
+        _ = try await model.activityImages(for: source)
+        XCTAssertEqual(count("downloads", in: dir), 1)
+        XCTAssertEqual(count("generations", in: dir), 0)
+        XCTAssertEqual(count("sends", in: dir), 0)
+        let commands = try String(contentsOf: dir.appendingPathComponent("commands"), encoding: .utf8)
+        XCTAssertTrue(commands.contains("--resource-id media-image --message-id m1 --open-conversation-id cid-test"))
+        XCTAssertFalse(commands.contains("text-only-id"))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dir.appendingPathComponent("state/activity-image-cache").path), [])
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dir.appendingPathComponent("state/image-cache").path), [])
+
+        model.profile = ProfileSummary(id: "other:user", name: "", organization: "")
+        do { _ = try await model.activityImages(for: source); XCTFail("Served a different account's preview") }
+        catch is CancellationError {}
+    }
+
+    func testLogPreviewHonorsMessageReadDenial() async throws {
+        let (model, dir) = try fixture(slowAI: false)
+        let event = try IMEvent(line: #"{"type":"user_im_message_receive_o2o","message_id":"m1","conversation_id":"c","content":"[图片消息](mediaId=unused)"}"#)
+        let source = try XCTUnwrap(ActivityImageSource(event: event, profile: "corp:user"))
+        try Data(#"{"success":false,"code":"PAT_ORG_POLICY_DENIED","data":{"scope":"chat.message:list"}}"#.utf8)
+            .write(to: dir.appendingPathComponent("image-details-error.json"))
+        guard case .denied = try await model.activityImages(for: source) else { return XCTFail("Missing permission status") }
+        let commands = try String(contentsOf: dir.appendingPathComponent("commands"), encoding: .utf8)
+        XCTAssertFalse(commands.contains("resource-download"))
+        XCTAssertFalse(commands.contains("unused"))
+    }
+
     func testImageDownloadReachesEngineAndCacheIsRemovedAfterReply() async throws {
         let (model, dir) = try imageFixture()
         model.startPersonal()
@@ -1116,6 +1176,31 @@ final class RuntimeTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: dir.appendingPathComponent("sends").path))
         XCTAssertFalse(model.personalRunning); XCTAssertFalse(model.stopping)
     }
+
+    func testListenOnlyPersistsReceivedContentOncePerMessage() async throws {
+        let (model, dir) = try fixture(slowAI: false)
+        var config = model.config
+        config.conversations[0].autoReply = false
+        try model.persist(config)
+        let text = "第一行\n  " + String(repeating: "字", count: 4_100)
+        try writeEvents([
+            ("group", "one", "sender", text + "\naccess_token=test-value"),
+            ("group", "one", "sender", "duplicate"),
+            ("group", "two", "sender", "[图片]"),
+            ("group", "three", "sender", "")
+        ], to: dir.appendingPathComponent("events.ndjson"))
+
+        model.startPersonal()
+        for _ in 0..<100 where model.receivedCount < 3 { try await Task.sleep(for: .milliseconds(20)) }
+        _ = await model.stopAll()
+
+        let entries = try XCTUnwrap(model.store?.load("activity.json", as: [Activity].self))
+        let bodies = entries.compactMap(\.receivedContent)
+        XCTAssertEqual(bodies.count, 3)
+        XCTAssertEqual(Set(bodies), [text + "\naccess_token=[已隐藏]", "[图片]", ""])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: dir.appendingPathComponent("sends").path))
+    }
+
     func testDuplicateEventsSendOnlyOnceAndSurviveRestart() async throws {
         let (model, dir) = try fixture(slowAI: false)
         model.startPersonal()

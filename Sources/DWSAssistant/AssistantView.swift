@@ -190,7 +190,9 @@ struct AssistantView: AssistantLocalizedView {
                     }.buttonStyle(.plain)
                 }
                 if model.activities.isEmpty { Text(l("尚无运行记录。保存配置或开启助手后，动态会显示在这里。")).foregroundStyle(.secondary).padding(.vertical, 18) }
-                ForEach(model.activities.prefix(4)) { row in activityRow(row) }
+                ForEach(model.activities.prefix(4)) { row in
+                    activityRow(row, compact: true).lineLimit(row.receivedContent == nil ? nil : 3)
+                }
             }.padding(22).frame(maxWidth: .infinity, alignment: .leading).card()
         }
     }
@@ -270,14 +272,19 @@ struct AssistantView: AssistantLocalizedView {
                 VStack(alignment: .leading, spacing: 12) {
                     Text(l("最近投递记录")).font(.headline)
                     ForEach(model.recentDeliveries.prefix(10)) { record in
-                        HStack { Text(record.date, style: .time).foregroundStyle(.secondary); Text(String(record.id.prefix(12))).font(.caption.monospaced()); Spacer(); Text(tr(record.state.title)).font(.caption) }
+                        HStack {
+                            timestamp(record.date)
+                            Text(String(record.id.prefix(12))).font(.caption.monospaced())
+                            Spacer()
+                            Text(tr(record.state.title)).font(.caption)
+                        }
                     }
                 }.padding(20).card()
             }
             if model.activities.isEmpty {
                 emptyState(icon: .activity, title: l("暂无日志"), detail: l("保存配置或开启助手后，连接和投递动态会显示在这里。"))
             } else {
-                VStack(alignment: .leading, spacing: 15) {
+                LazyVStack(alignment: .leading, spacing: 15) {
                     ForEach(model.activities) { activityRow($0) }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -288,12 +295,25 @@ struct AssistantView: AssistantLocalizedView {
         .frame(maxWidth: .infinity, alignment: .topLeading)
     }
 
-    private func activityRow(_ row: Activity) -> some View {
-        HStack(alignment: .top, spacing: 12) {
-            Text(row.date, style: .time).font(.system(size: 11, design: .monospaced)).foregroundStyle(.secondary).frame(width: 76, alignment: .leading)
+    private func activityRow(_ row: Activity, compact: Bool = false) -> some View {
+        let blocks = row.displayBlocks(in: locale)
+        return HStack(alignment: .top, spacing: 12) {
+            timestamp(row.date)
             Circle().fill(row.level == "错误" ? Color.red : accent.opacity(0.5)).frame(width: 5, height: 5).padding(.top, 5)
-            Text(diagnostic(row.message)).font(.system(size: 12)).foregroundStyle(AssistantTheme.secondary).textSelection(.enabled); Spacer(minLength: 0)
+            VStack(alignment: .leading, spacing: 6) {
+                ActivityMarkdownText(blocks: blocks, compact: compact)
+                    .font(.system(size: 12)).foregroundStyle(AssistantTheme.secondary).textSelection(.enabled)
+                if let source = row.imageSource { ActivityImagePreview(source: source) }
+            }
+            Spacer(minLength: 0)
         }
+    }
+    private func timestamp(_ date: Date) -> some View {
+        Text(date, formatter: AssistantDateFormat.timestamp)
+            .font(.system(size: 11, design: .monospaced))
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: true, vertical: false)
+            .frame(width: 150, alignment: .leading)
     }
     private func metric(_ title: String, value: String, symbol: String = "", icon: AssistantIcon.Kind? = nil, note: String) -> some View {
         VStack(alignment: .leading, spacing: 12) { HStack { Text(title).foregroundStyle(.secondary).font(.caption); Spacer(); Group { if let icon { AssistantGlyph(kind: icon, size: 18) } else { Image(systemName: symbol).font(.system(size: 17)) } }.foregroundStyle(accent.opacity(0.7)) }; Text(value).font(.system(size: 34, weight: .semibold, design: .rounded)); Text(note).font(.system(size: 10)).foregroundStyle(.secondary) }.padding(20).frame(maxWidth: .infinity, alignment: .leading).card()

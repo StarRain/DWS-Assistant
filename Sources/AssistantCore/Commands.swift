@@ -27,8 +27,11 @@ public enum Commands {
         return try dws(["auth", "logout", "--profile", profile], config: config, timeout: 25)
     }
     public static func imageDetails(_ event: IMEvent, profile: String, config: AssistantConfig) throws -> CommandSpec {
-        try Validation.profile(profile); try Validation.stableID(event.conversationID)
-        let ids = Array(Set(event.imageMessageIDs)).sorted()
+        try imageDetails(messageIDs: event.imageMessageIDs, conversationID: event.conversationID, profile: profile, config: config)
+    }
+    public static func imageDetails(messageIDs: [String], conversationID: String, profile: String, config: AssistantConfig) throws -> CommandSpec {
+        try Validation.profile(profile); try Validation.stableID(conversationID)
+        let ids = Array(Set(messageIDs)).sorted()
         guard !ids.isEmpty, ids.count <= 5 else { throw AssistantError.invalid("图片消息引用过多") }
         for id in ids { try Validation.stableID(id, name: "图片消息 ID") }
         return try dws(["chat", "+messages-mget", "--msg-ids", ids.joined(separator: ","), "--no-reactions", "--no-threads", "--profile", profile, "--format", "json"], config: config, timeout: 20)

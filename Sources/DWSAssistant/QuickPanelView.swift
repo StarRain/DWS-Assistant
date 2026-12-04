@@ -68,14 +68,16 @@ struct QuickPanelView: AssistantLocalizedView {
                         Text(l("最近动态")).font(.system(size: 11, weight: .medium))
                         Spacer()
                         if let activity = model.activities.first {
-                            Text(activity.date, format: .dateTime.hour().minute()).font(.system(size: 10)).monospacedDigit()
+                            Text(activity.date, formatter: AssistantDateFormat.timestamp)
+                                .font(.system(size: 10, design: .monospaced))
+                                .fixedSize(horizontal: true, vertical: false)
                         }
                         Image(systemName: "chevron.right").font(.system(size: 9))
                     }.foregroundStyle(AssistantTheme.secondary)
                     if let failure = model.storageFailure ?? model.notice {
                         Text(diagnostic(failure)).font(.system(size: 11)).foregroundStyle(.red).lineLimit(2)
                     } else if let activity = model.activities.first {
-                        Text(diagnostic(activity.message)).font(.system(size: 11))
+                        Text(verbatim: activity.displayText(in: locale)).font(.system(size: 11))
                             .foregroundStyle(activity.level == "错误" ? Color.red : AssistantTheme.text).lineLimit(2)
                     } else {
                         Text(l("暂无动态，开启助手后可在这里查看状态。"))
