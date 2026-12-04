@@ -39,12 +39,13 @@ Captured in preview mode. Account details, chats and statistics are sample data.
 
 ### AI replies and interactive cards
 
-- Supports **Codex, Claude Code, Qoder, QoderWork, OpenCode, WorkBuddy, CodeBuddy, Gemini, Pi**, and **custom Agents**. Built-in channels use existing installations and sign-in state; custom Agents can use local models.
+- Supports **Codex, Claude Code, Qoder, QoderWork, OpenCode, WorkBuddy, CodeBuddy, Antigravity, Pi**, and **custom Agents**. Built-in channels use existing installations and sign-in state; custom Agents can use local models.
 - Set the engine, model, reasoning level and execution permissions for each chat. Available options can be read from the engine.
 - Reply with plain text, Markdown or AI cards. Cards show processing status first, then update the same card with the result.
 - Interactive cards support confirmation, cancellation, single and multiple choices, and text input. The default response timeout is **60 seconds** and can be changed.
 - Codex cards can show actual command and tool progress. Reactions on the original message can indicate processing, completion or failure.
 - Supports images in the current message and quoted messages from the same chat when the DWS channel permits reading message content, subject to the selected model's capabilities. If access is denied, the assistant asks for a text description.
+- Logs and Recent Activity show inline thumbnails for newly received images, including in listen-only chats. Previews use the receiving account's message and media permissions.
 - Ordinary emoji are handled as text. Empty messages are skipped without fetching image metadata.
 
 ### Rules and context
@@ -52,7 +53,7 @@ Captured in preview mode. Account details, chats and statistics are sample data.
 - Define reply guidelines or task steps for each chat. There is no limit on the number of rules; each rule supports up to 2,000 characters.
 - Add and edit rules in a separate dialog. Enable, edit or delete them from the list, or clone selected rules from another chat as independent copies.
 - Each DingTalk group or direct chat maps to its own Codex chat in `~/.dws-assistant/codex/`. Model and reasoning changes apply on the next turn of the same chat.
-- Open **History** on a Codex chat row to read messages, replies and execution records, refresh them or load earlier records. Viewing history does not start an AI task.
+- Open **History** on any group or direct chat. Codex shows its native messages and execution records. Other engines show the messages, replies and processing status saved by the assistant.
 - Customize the Codex chat name, or leave it blank to use the group or contact name.
 - Authorized directories are empty by default. You can add multiple directories and configure execution permissions separately.
 
@@ -77,7 +78,7 @@ DingTalk group / direct chat
   → DWS replies to the original chat using the current account
 ```
 
-DWS handles authorization, messages and reactions. DWS Assistant manages chat settings and task state, reusing the local AI adapters from a pinned DWS version. Gemini retains its existing local CLI adapter. For `custom`, enter a headless launch command in chat settings; it is passed unchanged to the official DWS `agent-cmd` adapter, which appends the message as the last argument and uses stdout as the reply. Model, permissions and memory for custom Agents belong in the command or Agent configuration. Complex launch logic should be placed in a wrapper script, following the pinned DWS command parsing behavior. The app does not move your installed tools or change their global configuration.
+DWS handles authorization, messages and reactions. DWS Assistant manages chat settings and task state, reusing the local AI adapters from a pinned DWS version. Antigravity uses Google’s local `agy` CLI. Existing Gemini chat settings migrate to Antigravity. For `custom`, enter a headless launch command in chat settings; it is passed unchanged to the official DWS `agent-cmd` adapter, which appends the message as the last argument and uses stdout as the reply. Model, permissions and memory for custom Agents belong in the command or Agent configuration. Complex launch logic should be placed in a wrapper script, following the pinned DWS command parsing behavior. The app does not move your installed tools or change their global configuration.
 
 The `dsh` channel uses a separate digital-employee binding and host lifecycle. It is not available in this personal-account app.
 
@@ -179,7 +180,7 @@ These general constraints accompany enabled rules on each turn. Natural-language
 - DWS and AI engines keep their own sign-in state. The app does not migrate their credentials.
 - The dedicated Codex directory links to existing configuration, sign-in files, rules, skills and other inputs. It does not copy old chats or share desktop databases or writer locks.
 - Authorized directories are empty by default. Adding a directory does not elevate execution permissions. The directory list is not a complete file-reading sandbox; actual access depends on the engine's permissions.
-- Ordinary message bodies are not written to activity logs. AI card delivery records include card content and interaction definitions. Native Codex chat records include message and reply content; other AI engines may also retain their own chat history.
+- The local activity log keeps the latest 500 entries, including the text of incoming messages from monitored groups and direct chats. The log masks recognized credentials in message text. AI card delivery records include card content and interaction definitions. Native Codex chat records include message and reply content. For other engines, the local delivery ledger stores the triggering message, reply and processing status.
 - Images are cached temporarily: up to 64 MiB total, 8 MiB per image and 4 images per message, cleared after processing.
 - Unconfirmed deliveries are retained for investigation and are not automatically resent. Expired interactive cards cannot execute tasks.
 
@@ -232,4 +233,4 @@ The original UI icon reference download did not include author or license inform
 
 ## About this project
 
-DWS Assistant is an independent community project, not an official DingTalk product. DingTalk, Codex, Claude, Qoder, Gemini and other names and trademarks belong to their respective owners.
+DWS Assistant is an independent community project, not an official DingTalk product. DingTalk, Codex, Claude, Qoder, Antigravity and other names and trademarks belong to their respective owners.
